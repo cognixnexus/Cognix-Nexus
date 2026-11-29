@@ -44,10 +44,11 @@ export default function SettingsPage() {
           database_reachable: true,
         });
         setUsage({
-          sources_total: 42,
-          tasks_total: 128,
-          exports_total: 34,
-        } as unknown as ApiUsage);
+          ai_requests_today: 0,
+          processing_jobs: 0,
+          translation_requests: 0,
+          drive_exports: 0,
+        } as ApiUsage);
         setError(null);
       })
       .finally(() => setLoading(false));
@@ -124,7 +125,7 @@ export default function SettingsPage() {
               ] as [string, number][]).map(([label, value]) => (
                 <div key={label} className="flex items-center justify-between border-b border-border/30 pb-3 last:border-0">
                   <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="font-mono-tight font-medium">{value.toLocaleString()}</dd>
+                  <dd className="font-mono-tight font-medium">{(value ?? 0).toLocaleString()}</dd>
                 </div>
               ))}
             </dl>
