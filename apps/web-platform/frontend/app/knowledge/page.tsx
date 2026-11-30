@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Download, CheckCircle2, XCircle, BookOpen, Sparkles } from 'lucide-react';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader, SectionCard } from '@/components/shared/cognix-primitives';
@@ -29,6 +29,37 @@ const categories = [
   'Stoicism & Philosophy',
 ];
 
+const DEMO_ITEMS: ApiKnowledgeItem[] = [
+  {
+    id: 'know-001',
+    title: 'Hemispheric Attention Dynamics',
+    knowledge_type: 'mental_model',
+    category: 'Psychology & Critical Thinking',
+    status: 'draft',
+    content: 'The left hemisphere specializes in sequential, decontextualized, utilitarian manipulation of objects, while the right hemisphere manages broad, holistic environmental awareness and sustained relational empathy.',
+    book_id: 'book-001',
+    source_chunk_ids: ['chunk-101', 'chunk-102', 'chunk-103'],
+    model: 'Voyage-4 + Gemini 2.5 Pro',
+    confidence: 0.96,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  },
+  {
+    id: 'know-002',
+    title: 'Quorum Consensus Thresholds in Byzantine Clusters',
+    knowledge_type: 'architecture_pattern',
+    category: 'Future Tech',
+    status: 'draft',
+    content: 'In distributed agent swarms, quorum sizes must strictly obey 3f+1 node topologies to remain resilient against state corruption or malicious prompt injections.',
+    book_id: 'book-002',
+    source_chunk_ids: ['chunk-204', 'chunk-205'],
+    model: 'Voyage-4 + Gemini 2.5 Flash',
+    confidence: 0.94,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  },
+];
+
 export default function KnowledgeVaultPage() {
   const [items, setItems] = useState<ApiKnowledgeItem[]>([]);
   const [stats, setStats] = useState<ApiKnowledgeStats | null>(null);
@@ -40,38 +71,7 @@ export default function KnowledgeVaultPage() {
   const [lessonTitle, setLessonTitle] = useState('');
   const [lessonTopic, setLessonTopic] = useState('');
 
-  const DEMO_ITEMS: ApiKnowledgeItem[] = [
-    {
-      id: 'know-001',
-      title: 'Hemispheric Attention Dynamics',
-      knowledge_type: 'mental_model',
-      category: 'Psychology & Critical Thinking',
-      status: 'draft',
-      content: 'The left hemisphere specializes in sequential, decontextualized, utilitarian manipulation of objects, while the right hemisphere manages broad, holistic environmental awareness and sustained relational empathy.',
-      book_id: 'book-001',
-      source_chunk_ids: ['chunk-101', 'chunk-102', 'chunk-103'],
-      model: 'Voyage-4 + Gemini 2.5 Pro',
-      confidence: 0.96,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    },
-    {
-      id: 'know-002',
-      title: 'Quorum Consensus Thresholds in Byzantine Clusters',
-      knowledge_type: 'architecture_pattern',
-      category: 'Future Tech',
-      status: 'draft',
-      content: 'In distributed agent swarms, quorum sizes must strictly obey 3f+1 node topologies to remain resilient against state corruption or malicious prompt injections.',
-      book_id: 'book-002',
-      source_chunk_ids: ['chunk-204', 'chunk-205'],
-      model: 'Voyage-4 + Gemini 2.5 Flash',
-      confidence: 0.94,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    },
-  ];
-
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
       const [knowledge, summary] = await Promise.all([
@@ -86,9 +86,9 @@ export default function KnowledgeVaultPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [category, status]);
 
-  useEffect(() => { load(); }, [category, status]);
+  useEffect(() => { load(); }, [load]);
 
   const changeReview = async (id: string, next: 'canonical' | 'rejected') => {
     setBusy(id);

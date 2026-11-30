@@ -18,39 +18,39 @@ export default function BookDetailPage() {
   const [timeline, setTimeline] = useState<Array<Record<string, unknown>>>([]);
   const [summaries, setSummaries] = useState<Array<{id:string;level:string;title?:string|null;content:string;version:number}>>([]);
 
-  const DEMO_DETAIL_BOOK: ApiBrainBook = {
-    id: params.id || 'book-001',
-    title: 'The Master and His Emissary: The Divided Brain and the Making of the Western World',
-    category: 'Psychology & Critical Thinking',
-    author: 'Iain McGilchrist',
-    chunk_count: 142,
-    language: 'en',
-    file_type: 'epub',
-    source_kind: 'upload',
-    status: 'indexed',
-    processing_stage: 'canonical',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    chapters: [
-      {
-        id: 'ch-01',
-        book_id: params.id || 'book-001',
-        chapter_number: 1,
-        title: 'Asymmetry and the Brain',
-        created_at: new Date().toISOString(),
-        chunks: [
-          { id: 'chk-01', chapter_id: 'ch-01', sequence: 1, content: 'The fundamental difference between the hemispheres lies not in what they do, but in how they do it. The left hemisphere provides focused, narrow attention to details, grasping what is already known and familiar.' },
-          { id: 'chk-02', chapter_id: 'ch-01', sequence: 2, content: 'The right hemisphere, by contrast, delivers broad, sustained vigilance for the unexpected, contextualizing experience within a living, evolving totality.' },
-        ],
-      },
-    ],
-  };
-
   useEffect(() => {
     if (!params.id) return;
+    const demoBook: ApiBrainBook = {
+      id: params.id || 'book-001',
+      title: 'The Master and His Emissary: The Divided Brain and the Making of the Western World',
+      category: 'Psychology & Critical Thinking',
+      author: 'Iain McGilchrist',
+      chunk_count: 142,
+      language: 'en',
+      file_type: 'epub',
+      source_kind: 'upload',
+      status: 'indexed',
+      processing_stage: 'canonical',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      chapters: [
+        {
+          id: 'ch-01',
+          book_id: params.id || 'book-001',
+          chapter_number: 1,
+          title: 'Asymmetry and the Brain',
+          created_at: new Date().toISOString(),
+          chunks: [
+            { id: 'chk-01', chapter_id: 'ch-01', sequence: 1, content: 'The fundamental difference between the hemispheres lies not in what they do, but in how they do it. The left hemisphere provides focused, narrow attention to details, grasping what is already known and familiar.' },
+            { id: 'chk-02', chapter_id: 'ch-01', sequence: 2, content: 'The right hemisphere, by contrast, delivers broad, sustained vigilance for the unexpected, contextualizing experience within a living, evolving totality.' },
+          ],
+        },
+      ],
+    };
+
     getBrainBook(params.id)
-      .then((b) => setBook(b || DEMO_DETAIL_BOOK))
-      .catch(() => setBook(DEMO_DETAIL_BOOK));
+      .then((b) => setBook(b || demoBook))
+      .catch(() => setBook(demoBook));
     Promise.all([getBookProgress(params.id), getBookTimeline(params.id), listBookSummaries(params.id)])
       .then(([p, t, s]) => {
         setProgress(p || { book_id: params.id || 'book-001', status: 'completed', percent: 100, stage: 'canonical', completed_units: 14, total_units: 14, paused_reason: null });

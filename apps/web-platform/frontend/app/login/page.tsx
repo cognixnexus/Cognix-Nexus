@@ -27,7 +27,13 @@ export default function LoginPage() {
     setLoading(false);
 
     if (signInError) {
-      setError(signInError.message);
+      const status = (signInError as { status?: number }).status;
+      const msg = signInError.message || '';
+      if (status === 402 || /quota|exceed_egress_quota|payment required|service restricted/i.test(msg)) {
+        setError('Supabase billing quota exceeded (HTTP 402). Contact the account owner to restore cloud authentication access.');
+      } else {
+        setError(msg || 'Sign in failed. Please check your credentials.');
+      }
       return;
     }
     router.replace('/dashboard');

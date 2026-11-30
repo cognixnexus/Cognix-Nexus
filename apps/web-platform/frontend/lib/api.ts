@@ -47,7 +47,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new ApiError(response.status, body?.detail ?? body ?? response.statusText);
+  if (!response.ok) {
+    const rawDetail = body?.detail ?? body ?? response.statusText;
+    const isBillingQuota =
+      response.status === 402 ||
+      (typeof rawDetail === 'string' && /quota|exceed_egress_quota|payment required/i.test(rawDetail));
+    throw new ApiError(
+      response.status,
+      isBillingQuota
+        ? 'Cloud storage/Supabase billing quota exceeded (HTTP 402). Local workspace cache remains available; contact the owner to restore cloud sync.'
+        : rawDetail
+    );
+  }
   return body as T;
 }
 

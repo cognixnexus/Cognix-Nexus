@@ -7,6 +7,20 @@ import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader, SectionCard } from '@/components/shared/cognix-primitives';
 import { ApiBrainBook, listBrainBooks, getBrainBook, listBookSummaries } from '@/lib/api';
 
+const DEMO_BOOK: ApiBrainBook = {
+  id: 'book-001',
+  title: 'The Master and His Emissary: The Divided Brain and the Making of the Western World',
+  category: 'Psychology & Critical Thinking',
+  chunk_count: 142,
+  language: 'en',
+  file_type: 'epub',
+  source_kind: 'upload',
+  status: 'indexed',
+  processing_stage: 'canonical',
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+};
+
 export default function ReaderPage() {
   const [books, setBooks] = useState<ApiBrainBook[]>([]);
   const [selectedBookId, setSelectedBookId] = useState<string>('');
@@ -53,21 +67,6 @@ export default function ReaderPage() {
     } finally {
       setIsStreaming(false);
     }
-  };
-
-
-  const DEMO_BOOK: ApiBrainBook = {
-    id: 'book-001',
-    title: 'The Master and His Emissary: The Divided Brain and the Making of the Western World',
-    category: 'Psychology & Critical Thinking',
-    chunk_count: 142,
-    language: 'en',
-    file_type: 'epub',
-    source_kind: 'upload',
-    status: 'indexed',
-    processing_stage: 'canonical',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
   };
 
   useEffect(() => {

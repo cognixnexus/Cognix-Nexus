@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Image from 'next/image';
 
 interface CognixLogoProps {
   className?: string;
@@ -16,11 +17,12 @@ export function CognixLogo({
   return (
     <div className={`flex items-center gap-3 select-none ${className}`}>
       {/* Clean Glowing Cyan Brain Tile */}
-      <img
+      <Image
         src="/logo.svg"
         alt="Cognix Nexus Icon"
         width={size}
         height={size}
+        priority
         className="shrink-0 object-contain rounded-2xl drop-shadow-[0_0_14px_rgba(0,229,255,0.3)] transition-transform duration-200 hover:scale-105"
       />
 
