@@ -14,18 +14,14 @@ class ReviewAction(BaseModel):
 @router.get("")
 def list_reviews(request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
-    source_ids = {
-        source["id"] for source in store.list_sources_for_owner(owner_id)
-    }
-    items = [review for source_id, review in store.reviews.items() if source_id in source_ids]
+    items = store.list_reviews_for_owner(owner_id)
     return {"items": items, "total": len(items)}
 
 
 @router.post("/{source_id}/approve")
 def approve_review(source_id: str, action: ReviewAction, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     source = get_source_for_request(request, source_id)
     critical = source.get("critical_warnings", [])
     if critical:
@@ -50,7 +46,7 @@ def approve_review(source_id: str, action: ReviewAction, request: Request) -> di
 @router.post("/{source_id}/revision")
 def request_revision(source_id: str, action: ReviewAction, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     source = get_source_for_request(request, source_id)
     review = {"source_id": source_id, "status": "revision_requested", "note": action.note}
     review["created_at"] = now_iso()

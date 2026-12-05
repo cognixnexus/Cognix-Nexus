@@ -65,11 +65,16 @@ def advance(
     claim_token: str | None = None,
     lease_is_valid: Callable[[], bool] | None = None,
 ) -> dict:
-    if task_id not in store.tasks:
-        store.refresh()
-    if store.tasks.get(task_id, {}).get("status") == "cancelled":
+    task = store.get_task_unscoped(task_id) if hasattr(store, "get_task_unscoped") else None
+    if task is None:
+        if task_id not in store.tasks:
+            store.refresh_if_needed() if hasattr(store, "refresh_if_needed") else store.refresh()
+        task = store.tasks.get(task_id)
+    if task is None:
+        raise KeyError(task_id)
+    if task.get("status") == "cancelled":
         raise TaskLeaseLost(f"Processing task {task_id} was superseded")
-    task = deepcopy(store.tasks[task_id])
+    task = deepcopy(task)
     current_stage = task["stage"]
     current_status = task["status"]
     if current_stage == "needs_review":
@@ -86,7 +91,7 @@ def advance(
         raise HTTPException(status_code=409, detail="Failed processing tasks must be retried")
     index = STAGES.index(current_stage)
     next_stage = STAGES[min(index + 1, len(STAGES) - 1)]
-    source = store.sources.get(task["source_id"])
+    source = store.get_source_unscoped(task["source_id"]) if hasattr(store, "get_source_unscoped") else store.sources.get(task["source_id"])
     if source is None:
         raise KeyError(f"Source {task['source_id']} not found")
     source = deepcopy(source)

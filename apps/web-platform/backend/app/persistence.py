@@ -16,6 +16,8 @@ from app.request_context import current_request_owner
 
 
 class Database:
+    supports_direct_queries = True
+
     def __init__(self, dsn: str):
         self.dsn = dsn
         self.worker_id = os.getenv("COGNIX_WORKER_ID") or f"worker-{os.getpid()}"
@@ -1427,6 +1429,213 @@ class Database:
                     (event["id"], event["action"], event["target"], event["previous_state"], event["new_state"], event["timestamp"]),
                 )
             conn.commit()
+
+    def pending_work_flags(self) -> dict[str, bool]:
+        """Return lightweight per-queue booleans in a single round-trip."""
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT
+                         EXISTS (
+                           SELECT 1 FROM processing_tasks
+                           WHERE status IN ('queued','running')
+                             AND stage NOT IN ('needs_review','approved')
+                         ) AS has_tasks,
+                         EXISTS (
+                           SELECT 1 FROM books
+                           WHERE source_kind='upload'
+                             AND (binary_path IS NOT NULL OR binary_storage IS NOT NULL)
+                             AND status IN ('queued','processing','failed')
+                             AND processing_attempts < 3
+                         ) AS has_books_extract,
+                         EXISTS (
+                           SELECT 1 FROM chunks c
+                           LEFT JOIN embeddings e ON e.owner_type='chunk' AND e.owner_id=c.id
+                           WHERE e.owner_id IS NULL
+                         ) AS has_unembedded_chunks,
+                         EXISTS (
+                           SELECT 1 FROM books
+                           WHERE status='processing' AND processing_stage='embedding'
+                         ) AS has_books_finalize,
+                         EXISTS (
+                           SELECT 1 FROM books b
+                           JOIN book_reading_progress p ON p.book_id=b.id
+                           WHERE b.status='processing' AND b.processing_stage='ai_reading'
+                             AND p.status IN ('queued','running')
+                             AND (p.claimed_at IS NULL OR p.claimed_at < now()-interval '20 minutes')
+                             AND (p.next_attempt_at IS NULL OR p.next_attempt_at <= now())
+                         ) AS has_books_ai,
+                         EXISTS (
+                           SELECT 1 FROM agent_schedules
+                           WHERE enabled AND next_run_at <= now()
+                         ) AS has_agent_schedules,
+                         EXISTS (
+                           SELECT 1 FROM agent_jobs
+                           WHERE (
+                             status IN ('queued','retry_pending')
+                             AND run_after <= now()
+                             AND (expires_at IS NULL OR expires_at > now())
+                             AND attempt_count < max_attempts
+                           ) OR (
+                             status='running' AND locked_at < now()-interval '20 minutes'
+                           )
+                         ) AS has_agent_jobs,
+                         EXISTS (
+                           SELECT 1 FROM export_jobs
+                           WHERE status IN ('queued','uploading')
+                         ) AS has_exports"""
+                )
+                row = cur.fetchone() or {}
+        return {k: bool(v) for k, v in row.items()}
+
+    def list_runnable_processing_tasks(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT id, source_id, stage, progress, status, retry_count, error,
+                              idempotency_key, superseded_by, created_at, updated_at
+                       FROM processing_tasks
+                       WHERE status IN ('queued', 'running')
+                         AND stage NOT IN ('needs_review', 'approved')
+                       ORDER BY updated_at DESC, created_at DESC
+                       LIMIT %s""",
+                    (max(1, min(limit, 100)),),
+                )
+                return [self._task_row(row) for row in cur.fetchall()]
+
+    def list_pending_export_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT id, source_id, status, idempotency_key, safe_reference,
+                              drive_reference, files, error, created_at, updated_at
+                       FROM export_jobs
+                       WHERE status IN ('queued', 'uploading')
+                       ORDER BY created_at ASC
+                       LIMIT %s""",
+                    (max(1, min(limit, 100)),),
+                )
+                return [self._export_row(row) for row in cur.fetchall()]
+
+    def get_export_for_owner(self, export_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                if owner_id is None:
+                    cur.execute("SELECT * FROM export_jobs WHERE id=%s", (export_id,))
+                else:
+                    cur.execute(
+                        """SELECT e.* FROM export_jobs e
+                           JOIN sources s ON s.id=e.source_id
+                           WHERE e.id=%s AND s.owner_id=%s""",
+                        (export_id, owner_id),
+                    )
+                row = cur.fetchone()
+        return self._export_row(row) if row is not None else None
+
+    def get_export_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM export_jobs WHERE idempotency_key=%s LIMIT 1",
+                    (idempotency_key,),
+                )
+                row = cur.fetchone()
+        return self._export_row(row) if row is not None else None
+
+    def list_exports_for_owner(self, owner_id: str | None, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                if owner_id is None:
+                    cur.execute(
+                        "SELECT * FROM export_jobs ORDER BY created_at DESC LIMIT %s",
+                        (max(1, min(limit, 500)),),
+                    )
+                else:
+                    cur.execute(
+                        """SELECT e.* FROM export_jobs e
+                           JOIN sources s ON s.id=e.source_id
+                           WHERE s.owner_id=%s
+                           ORDER BY e.created_at DESC
+                           LIMIT %s""",
+                        (owner_id, max(1, min(limit, 500))),
+                    )
+                return [self._export_row(row) for row in cur.fetchall()]
+
+    def list_reviews_for_owner(self, owner_id: str | None, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                if owner_id is None:
+                    cur.execute(
+                        "SELECT * FROM reviews ORDER BY created_at DESC LIMIT %s",
+                        (max(1, min(limit, 500)),),
+                    )
+                else:
+                    cur.execute(
+                        """SELECT r.* FROM reviews r
+                           JOIN sources s ON s.id=r.source_id
+                           WHERE s.owner_id=%s
+                           ORDER BY r.created_at DESC
+                           LIMIT %s""",
+                        (owner_id, max(1, min(limit, 500))),
+                    )
+                return [self._review_row(row) for row in cur.fetchall()]
+
+    def list_activity(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM activity_events ORDER BY created_at DESC LIMIT %s",
+                    (max(1, min(limit, 500)),),
+                )
+                return [self._activity_row(row) for row in cur.fetchall()]
+
+    def get_source_by_url_for_owner(self, normalized_url: str, owner_id: str | None) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                if owner_id is None:
+                    cur.execute(
+                        "SELECT * FROM sources WHERE rtrim(url, '/') = %s ORDER BY created_at LIMIT 1",
+                        (normalized_url,),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT * FROM sources WHERE owner_id=%s AND rtrim(url, '/') = %s ORDER BY created_at LIMIT 1",
+                        (owner_id, normalized_url),
+                    )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                source = self._source_row(row)
+                cur.execute("SELECT * FROM claims WHERE source_id=%s ORDER BY created_at", (source["id"],))
+                source["claims"] = [self._claim_row(claim) for claim in cur.fetchall()]
+                return source
+
+    def get_usage_counts(self) -> dict[str, int]:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT
+                         (SELECT count(*) FROM processing_tasks) AS processing_jobs,
+                         (SELECT count(*) FROM processing_tasks WHERE stage='translating') AS translation_requests,
+                         (SELECT count(*) FROM export_jobs) AS drive_exports"""
+                )
+                row = cur.fetchone() or {}
+        return {
+            "processing_jobs": int(row.get("processing_jobs") or 0),
+            "translation_requests": int(row.get("translation_requests") or 0),
+            "drive_exports": int(row.get("drive_exports") or 0),
+        }
+
+    def prune_observability_events(self, retention_days: int = 7) -> int:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM observability_events WHERE created_at < now() - make_interval(days => %s)",
+                    (max(1, retention_days),),
+                )
+                deleted = cur.rowcount or 0
+            conn.commit()
+        return deleted
 
     @staticmethod
     def _source_row(row: dict[str, Any]) -> dict[str, Any]:

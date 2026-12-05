@@ -33,8 +33,7 @@ def advance_export_job(export_id: str) -> dict:
 
     claimed = db.claim_export_job(export_id)
     if claimed is None:
-        store.refresh()
-        job = store.exports.get(export_id)
+        job = store.get_export(export_id) if hasattr(store, "get_export") else store.exports.get(export_id)
         if not job:
             raise KeyError(export_id)
         if job.get("status") in {"exported", "failed"}:
@@ -50,15 +49,15 @@ def advance_export_job(export_id: str) -> dict:
             )
             if changed is None:
                 raise LeaseLostError(f"Export lease lost before upload stage: {export_id}")
-            store.refresh()
+            if hasattr(store, "refresh_if_needed"):
+                store.refresh_if_needed()
             logger.info("export_job_upload_started export_id=%s", export_id)
-            return store.exports.get(export_id) or changed
+            return changed
 
         def upload(lease_is_valid):
             try:
-                store.refresh()
-                job = store.exports.get(export_id)
-                source = store.sources.get(job["source_id"]) if job else None
+                job = store.get_export(export_id) if hasattr(store, "get_export") else store.exports.get(export_id)
+                source = store.get_source_unscoped(job["source_id"]) if (job and hasattr(store, "get_source_unscoped")) else (store.sources.get(job["source_id"]) if job else None)
                 if not source:
                     raise RuntimeError("Source not found")
                 if not lease_is_valid():
@@ -77,9 +76,10 @@ def advance_export_job(export_id: str) -> dict:
                 )
                 if changed is None:
                     raise LeaseLostError(f"Export lease lost before completion: {export_id}")
-                store.refresh()
+                if hasattr(store, "refresh_if_needed"):
+                    store.refresh_if_needed()
                 logger.info("export_job_exported export_id=%s", export_id)
-                return store.exports.get(export_id) or changed
+                return changed
             except LeaseLostError:
                 raise
             except Exception as exc:
@@ -94,13 +94,14 @@ def advance_export_job(export_id: str) -> dict:
                 )
                 if changed is None:
                     raise LeaseLostError(f"Export lease lost before failure persistence: {export_id}") from exc
-                store.refresh()
+                if hasattr(store, "refresh_if_needed"):
+                    store.refresh_if_needed()
                 logger.warning(
                     "export_job_failed export_id=%s error_type=%s",
                     export_id,
                     type(exc).__name__,
                 )
-                return store.exports.get(export_id) or changed
+                return changed
 
         return run_with_lease_heartbeat(
             "export_job",
@@ -110,7 +111,8 @@ def advance_export_job(export_id: str) -> dict:
         )
     except LeaseLostError:
         logger.warning("export_job_lease_lost export_id=%s", export_id)
-        store.refresh()
+        if hasattr(store, "get_export"):
+            return store.get_export(export_id) or {"id": export_id, "status": "uploading"}
         return store.exports.get(export_id) or {"id": export_id, "status": "uploading"}
     finally:
         db.release_export_job_claim(export_id, token)

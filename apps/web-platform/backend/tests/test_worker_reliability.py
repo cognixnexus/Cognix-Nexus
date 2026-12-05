@@ -121,5 +121,86 @@ class WorkerRetryPolicyTests(unittest.TestCase):
             wrong_url_signature = jwt.encode(wrong_url_claims, "current-test-key", algorithm="HS256")
             self.assertFalse(_verify_qstash_request(wrong_url_signature, body))
 
+
+class WorkerEgressGuardTests(unittest.TestCase):
+    def test_direct_query_database_skips_full_load_state(self):
+        from app.store import Store
+
+        class DirectDb:
+            supports_direct_queries = True
+
+            def ensure_schema(self):
+                return None
+
+            def load_state(self):
+                raise AssertionError("load_state() must not be called in direct-query mode")
+
+            def list_runnable_processing_tasks(self, limit=20):
+                return []
+
+            def list_pending_export_jobs(self, limit=20):
+                return []
+
+            def get_usage_counts(self):
+                return {"processing_jobs": 2, "translation_requests": 1, "drive_exports": 0}
+
+            def list_activity(self, limit=200):
+                return [{"id": "ACT-1", "action": "test", "target": "SRC-1", "previous_state": "new", "new_state": "done", "timestamp": "2026-01-01T00:00:00+00:00"}]
+
+        s = Store(database=DirectDb())
+        s.initialize()
+        s.refresh_if_needed()
+        self.assertEqual(s.list_runnable_processing_tasks(), [])
+        self.assertEqual(s.list_pending_export_jobs(), [])
+        self.assertEqual(s.get_usage_counts()["processing_jobs"], 2)
+        self.assertEqual(len(s.list_activity()), 1)
+
+    def test_health_and_ready_skip_observability_events_insert(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        from app.store import store
+
+        executed_sql = []
+
+        class RecordingCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, sql, _params=None):
+                executed_sql.append(sql)
+
+            def fetchone(self):
+                return (1,)
+
+        class RecordingConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def cursor(self):
+                return RecordingCursor()
+
+            def commit(self):
+                return None
+
+        class RecordingDb:
+            def connect(self):
+                return RecordingConn()
+
+            def ping(self):
+                return True
+
+        client = TestClient(app)
+        with patch.object(store, "database", RecordingDb()):
+            self.assertEqual(client.get("/health").status_code, 200)
+            self.assertEqual(client.get("/ready").status_code, 200)
+
+        self.assertFalse(any("observability_events" in stmt for stmt in executed_sql))
+
 if __name__ == "__main__":
     unittest.main()

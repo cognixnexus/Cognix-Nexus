@@ -176,7 +176,7 @@ def search_book(book_id: str, q: str, request: Request) -> dict:
 @router.get("/notes")
 def list_notes(request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     items = sorted(store.list_brain_notes_for_owner(owner_id), key=lambda item: item["updated_at"], reverse=True)
     return {"items": items, "total": len(items)}
 
@@ -266,7 +266,7 @@ def create_note(payload: NoteCreate, request: Request) -> dict:
 @router.get("/notes/{note_id}/backlinks")
 def note_backlinks(note_id: str, request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     items = store.list_note_backlinks_for_owner(note_id, owner_id)
     if items is None:
         raise HTTPException(status_code=404, detail="Note not found")
@@ -276,7 +276,7 @@ def note_backlinks(note_id: str, request: Request) -> dict:
 @router.get("/concepts")
 def list_concepts(request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     items = sorted(store.list_brain_concepts_for_owner(owner_id), key=lambda item: item["name"].lower())
     return {"items": items, "total": len(items)}
 
@@ -309,7 +309,7 @@ def create_concept(payload: ConceptCreate, request: Request) -> dict:
 @router.get("/graph")
 def get_graph(request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     return {
         "nodes": store.list_brain_concepts_for_owner(owner_id),
         "edges": store.list_concept_links_for_owner(owner_id),
@@ -388,7 +388,7 @@ def query_brain(q: str, request: Request, limit: int = 12) -> dict:
 @router.post("/concept-links", status_code=201)
 def create_concept_link(payload: ConceptLinkCreate, request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     if (
         store.get_brain_concept_for_owner(payload.from_concept_id, owner_id) is None
         or store.get_brain_concept_for_owner(payload.to_concept_id, owner_id) is None
@@ -492,8 +492,8 @@ async def upload_book(
         }
         store.set_brain_book_owner(book_id, owner_id)
         store.save_brain_book(book)
-        store.refresh()
-        saved = store.brain_books.get(book_id) or book
+        store.refresh_if_needed()
+        saved = store.get_brain_book_for_owner(book_id, owner_id) or book
         store.add_activity("brain_book_uploaded", book_id, "new", "queued")
         return {"id": book_id, "status": "queued", "processing_stage": "queued", "content_hash": content_hash,
                 "idempotent": False, "book": saved}
@@ -522,7 +522,7 @@ class LibraryChatRequest(BaseModel):
 async def chat_with_library(payload: LibraryChatRequest, request: Request):
     """Multi-book cross synthesis query across user's cognitive library."""
     owner_id = owner_for_request(request)
-    books = [b for b in store.brain_books.values() if store.is_owner_or_legacy(b.get("id"), owner_id)]
+    books = store.list_brain_books_for_owner(owner_id)
     if payload.book_ids:
         books = [b for b in books if b.get("id") in payload.book_ids]
 

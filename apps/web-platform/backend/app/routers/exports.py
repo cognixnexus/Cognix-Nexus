@@ -24,7 +24,7 @@ class DriveExportRequest(BaseModel):
 def export_to_local_json(source_id: str, request: Request) -> Response:
     """Download an owner-scoped, approved source package without any cloud provider."""
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     source = get_source_for_request(request, source_id)
     if source.get("status") != "approved":
         raise HTTPException(status_code=409, detail="Only approved sources can be exported")
@@ -48,13 +48,12 @@ def export_to_local_json(source_id: str, request: Request) -> Response:
 @router.post("/google-drive", status_code=202)
 def export_to_google_drive(payload: DriveExportRequest, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     source = get_source_for_request(request, payload.source_id)
     if source.get("status") != "approved":
         raise HTTPException(status_code=409, detail="Only approved sources can be exported")
-    existing_id = store.export_keys.get(payload.idempotency_key)
-    if existing_id:
-        existing = store.exports[existing_id]
+    existing = store.get_export_by_idempotency_key(payload.idempotency_key)
+    if existing:
         if existing["source_id"] != payload.source_id:
             raise HTTPException(status_code=409, detail="Idempotency key is already in use")
         if existing.get("status") == "failed":
@@ -81,19 +80,14 @@ def export_to_google_drive(payload: DriveExportRequest, request: Request) -> dic
 @router.get("")
 def list_exports(request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
-    source_ids = {
-        source["id"] for source in store.list_sources_for_owner(owner_id)
-    }
-    items = [job for job in store.exports.values() if job["source_id"] in source_ids]
+    items = store.list_exports_for_owner(owner_id)
     return {"items": items, "total": len(items)}
 
 
 @router.get("/{export_id}")
 def get_export(export_id: str, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
-    job = store.exports.get(export_id)
+    job = store.get_export(export_id)
     if not job:
         raise HTTPException(status_code=404, detail="Export not found")
     get_source_for_request(request, job["source_id"])
@@ -103,8 +97,7 @@ def get_export(export_id: str, request: Request) -> dict:
 @router.post("/{export_id}/retry")
 def retry_export(export_id: str, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
-    job = store.exports.get(export_id)
+    job = store.get_export(export_id)
     if not job:
         raise HTTPException(status_code=404, detail="Export not found")
     get_source_for_request(request, job["source_id"])
@@ -120,8 +113,7 @@ def retry_export(export_id: str, request: Request) -> dict:
 @router.post("/{export_id}/advance")
 def advance_export(export_id: str, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
-    job = store.exports.get(export_id)
+    job = store.get_export(export_id)
     if not job:
         raise HTTPException(status_code=404, detail="Export not found")
     get_source_for_request(request, job["source_id"])

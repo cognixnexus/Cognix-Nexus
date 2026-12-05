@@ -5,14 +5,14 @@ router = APIRouter()
 
 @router.get("")
 def get_usage() -> dict:
-    store.refresh()
+    counts = store.get_usage_counts()
     from app.services.ai_usage_tracker import get_ai_usage_summary
     ai_summary = get_ai_usage_summary("Cognix-Nexus")
     return {
         "ai_requests_today": ai_summary.get("total_calls_today", 0),
-        "processing_jobs": len(store.tasks),
-        "translation_requests": sum(1 for task in store.tasks.values() if task.get("stage") == "translating"),
-        "drive_exports": len(store.exports),
+        "processing_jobs": counts["processing_jobs"],
+        "translation_requests": counts["translation_requests"],
+        "drive_exports": counts["drive_exports"],
         "ai_summary": ai_summary,
     }
 

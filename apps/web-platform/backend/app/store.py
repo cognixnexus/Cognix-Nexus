@@ -31,25 +31,21 @@ class Store:
     brain_concept_links: dict[str, dict[str, Any]] = field(default_factory=dict)
     database: Database | None = None
 
+    def _uses_direct_queries(self) -> bool:
+        return bool(self.database is not None and getattr(self.database, "supports_direct_queries", False))
+
     def initialize(self) -> None:
         if self.database is None:
             return
         self.database.ensure_schema()
-        state = self.database.load_state()
-        self.sources = state["sources"]
-        self.tasks = state["tasks"]
-        self.reviews = state["reviews"]
-        self.exports = state["exports"]
-        self.activity = state["activity"]
-        self.export_keys = state["export_keys"]
-        self.source_owners = state.get("source_owners", {})
-        self.brain_books = state.get("brain_books", {})
-        self.brain_book_owners = state.get("brain_book_owners", {})
-        self.brain_notes = state.get("brain_notes", {})
-        self.brain_note_owners = state.get("brain_note_owners", {})
-        self.brain_concepts = state.get("brain_concepts", {})
-        self.brain_concept_owners = state.get("brain_concept_owners", {})
-        self.brain_concept_links = state.get("brain_concept_links", {})
+        if self._uses_direct_queries():
+            return
+        self.refresh()
+
+    def refresh_if_needed(self) -> None:
+        if self.database is None or self._uses_direct_queries():
+            return
+        self.refresh()
 
     def refresh(self) -> None:
         if self.database is None:
@@ -96,6 +92,34 @@ class Store:
             source for source_id, source in self.sources.items()
             if owner_id is None or self.source_owners.get(source_id) == owner_id
         ]
+
+    def get_source_by_url_for_owner(self, normalized_url: str, owner_id: str | None) -> dict[str, Any] | None:
+        if self._uses_direct_queries():
+            return self.database.get_source_by_url_for_owner(normalized_url, owner_id)
+        return next(
+            (
+                source for source in self.list_sources_for_owner(owner_id)
+                if source["url"].rstrip("/") == normalized_url
+            ),
+            None,
+        )
+
+    def get_source_unscoped(self, source_id: str) -> dict[str, Any] | None:
+        if self._uses_direct_queries():
+            return self.database.get_source_for_owner(source_id, None)
+        return self.sources.get(source_id)
+
+    def get_task_unscoped(self, task_id: str) -> dict[str, Any] | None:
+        if self._uses_direct_queries():
+            return self.database.get_task_for_owner(task_id, None)
+        return self.tasks.get(task_id)
+
+    def list_runnable_processing_tasks(self, limit: int = 20) -> list[dict[str, Any]]:
+        if self._uses_direct_queries():
+            return self.database.list_runnable_processing_tasks(limit=limit)
+        if self.database is not None:
+            self.refresh()
+        return list(self.tasks.values())
 
     def get_task_for_owner(self, task_id: str, owner_id: str | None) -> dict[str, Any] | None:
         if self.database:
@@ -155,11 +179,77 @@ class Store:
         if self.database:
             self.database.save_export(job)
 
+    def list_pending_export_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
+        if self._uses_direct_queries():
+            return self.database.list_pending_export_jobs(limit=limit)
+        if self.database is not None:
+            self.refresh()
+        return [
+            job for job in self.exports.values()
+            if job.get("status") in {"queued", "uploading"}
+        ][:limit]
+
+    def get_export(self, export_id: str, owner_id: str | None = None) -> dict[str, Any] | None:
+        if self._uses_direct_queries():
+            return self.database.get_export_for_owner(export_id, owner_id)
+        if self.database is not None:
+            self.refresh()
+        job = self.exports.get(export_id)
+        if job is None:
+            return None
+        if owner_id is not None and self.get_source_for_owner(job["source_id"], owner_id) is None:
+            return None
+        return job
+
+    def get_export_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        if self._uses_direct_queries():
+            return self.database.get_export_by_idempotency_key(idempotency_key)
+        if self.database is not None:
+            self.refresh()
+        existing_id = self.export_keys.get(idempotency_key)
+        return self.exports.get(existing_id) if existing_id else None
+
+    def list_exports_for_owner(self, owner_id: str | None) -> list[dict[str, Any]]:
+        if self._uses_direct_queries():
+            return self.database.list_exports_for_owner(owner_id)
+        if self.database is not None:
+            self.refresh()
+        source_ids = {source["id"] for source in self.list_sources_for_owner(owner_id)}
+        return [job for job in self.exports.values() if job["source_id"] in source_ids]
+
+    def list_reviews_for_owner(self, owner_id: str | None) -> list[dict[str, Any]]:
+        if self._uses_direct_queries():
+            return self.database.list_reviews_for_owner(owner_id)
+        if self.database is not None:
+            self.refresh()
+        source_ids = {source["id"] for source in self.list_sources_for_owner(owner_id)}
+        return [review for source_id, review in self.reviews.items() if source_id in source_ids]
+
+    def list_activity(self, limit: int = 200) -> list[dict[str, Any]]:
+        if self._uses_direct_queries():
+            return self.database.list_activity(limit=limit)
+        if self.database is not None:
+            self.refresh()
+        return list(self.activity)[:limit]
+
+    def get_usage_counts(self) -> dict[str, int]:
+        if self._uses_direct_queries():
+            return self.database.get_usage_counts()
+        if self.database is not None:
+            self.refresh()
+        return {
+            "processing_jobs": len(self.tasks),
+            "translation_requests": sum(1 for task in self.tasks.values() if task.get("stage") == "translating"),
+            "drive_exports": len(self.exports),
+        }
+
     def create_export_if_absent(self, job: dict[str, Any]) -> dict[str, Any]:
         if self.database:
             saved = self.database.create_export_if_absent(job)
-            self.refresh()
-            return self.exports[saved['id']]
+            if not self._uses_direct_queries():
+                self.refresh()
+                return self.exports[saved['id']]
+            return saved
         self.exports[job['id']] = job
         self.export_keys[job['idempotency_key']] = job['id']
         return job

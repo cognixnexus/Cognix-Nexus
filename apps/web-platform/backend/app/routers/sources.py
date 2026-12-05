@@ -35,15 +35,9 @@ class TranslationUpdate(BaseModel):
 @router.post("", status_code=201)
 def create_source(payload: SourceCreate, request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     normalized_url = str(payload.url).rstrip("/")
-    duplicate = next(
-        (
-            source for source in store.list_sources_for_owner(owner_id)
-            if source["url"].rstrip("/") == normalized_url
-        ),
-        None,
-    )
+    duplicate = store.get_source_by_url_for_owner(normalized_url, owner_id)
     if duplicate:
         return {"status": "duplicate_ignored", "source": duplicate}
 
@@ -80,7 +74,7 @@ def create_source(payload: SourceCreate, request: Request) -> dict:
 @router.get("")
 def list_sources(request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     items = store.list_sources_for_owner(owner_id)
     return {"items": items, "total": len(items)}
 
@@ -88,14 +82,14 @@ def list_sources(request: Request) -> dict:
 @router.get("/{source_id}")
 def get_source(source_id: str, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     return get_source_for_request(request, source_id)
 
 
 @router.post("/{source_id}/claims", status_code=201)
 def add_claim(source_id: str, payload: ClaimCreate, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     source = get_source_for_request(request, source_id)
     claim = {
         "id": f"CLM-{uuid4().hex[:8].upper()}",
@@ -121,7 +115,7 @@ def add_claim(source_id: str, payload: ClaimCreate, request: Request) -> dict:
 @router.patch("/{source_id}/translation")
 def update_translation(source_id: str, payload: TranslationUpdate, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     source = get_source_for_request(request, source_id)
     previous = source.get("human_edited_myanmar")
     source["human_edited_myanmar"] = payload.human_edited_myanmar
@@ -140,7 +134,7 @@ def get_trust_score(source_id: str, request: Request) -> dict:
 @router.patch("/{source_id}/trust")
 def update_source_trust(source_id: str, payload: SourceTrustUpdate, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     source = get_source_for_request(request, source_id)
     previous = source.get("source_trust", "unverified")
     source["source_trust"] = payload.source_trust

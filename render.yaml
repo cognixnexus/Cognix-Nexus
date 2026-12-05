@@ -169,7 +169,9 @@ services:
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
       - key: COGNIX_WORKER_POLL_SECONDS
-        value: "2"
+        value: "30"
+      - key: COGNIX_WORKER_IDLE_MAX_POLL_SECONDS
+        value: "60"
       - key: COGNIX_PROCESSING_PROVIDER
         value: "ai"
       - key: GEMINI_API_KEY

@@ -10,6 +10,7 @@ import os
 import signal
 import threading
 import json
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import jwt
@@ -25,9 +26,32 @@ from app.store import store
 
 logger = logging.getLogger("cognix.worker")
 
-POLL_SECONDS = float(os.getenv("COGNIX_WORKER_POLL_SECONDS", "2"))
+POLL_SECONDS = float(os.getenv("COGNIX_WORKER_POLL_SECONDS", "30"))
+IDLE_MAX_POLL_SECONDS = max(POLL_SECONDS, float(os.getenv("COGNIX_WORKER_IDLE_MAX_POLL_SECONDS", "60")))
+ACTIVE_BURST_SECONDS = float(os.getenv("COGNIX_WORKER_ACTIVE_SECONDS", "2"))
+HEALTH_PING_TTL_SECONDS = float(os.getenv("COGNIX_WORKER_HEALTH_PING_TTL_SECONDS", "15"))
 LEASE_HEARTBEAT_SECONDS = 5 * 60
 SHUTDOWN_REQUESTED = threading.Event()
+_HEALTH_PING_LOCK = threading.Lock()
+_HEALTH_PING_CACHE: tuple[float, bool] = (0.0, False)
+
+
+def _cached_database_ping() -> bool:
+    global _HEALTH_PING_CACHE
+    if store.database is None:
+        return False
+    now = time.monotonic()
+    checked_at, cached_ok = _HEALTH_PING_CACHE
+    if checked_at > 0 and (now - checked_at) < HEALTH_PING_TTL_SECONDS:
+        return cached_ok
+    with _HEALTH_PING_LOCK:
+        now = time.monotonic()
+        checked_at, cached_ok = _HEALTH_PING_CACHE
+        if checked_at > 0 and (now - checked_at) < HEALTH_PING_TTL_SECONDS:
+            return cached_ok
+        ok = bool(store.database.ping())
+        _HEALTH_PING_CACHE = (now, ok)
+        return ok
 
 
 def _request_shutdown(signum: int, _frame) -> None:
@@ -64,8 +88,11 @@ def _advance_with_lease(task_id: str, claim_token: str) -> dict:
 
 
 def _process_task(task_id: str) -> bool:
-    store.refresh()
-    task = store.tasks.get(task_id)
+    if hasattr(store, "get_task_unscoped"):
+        task = store.get_task_unscoped(task_id)
+    else:
+        store.refresh()
+        task = store.tasks.get(task_id)
     if not task or task.get("status") not in {"queued", "running"} or not task_is_runnable(task):
         return False
     claim_token = store.database.claim_task(task_id) if store.database else None
@@ -87,9 +114,13 @@ def _process_task(task_id: str) -> bool:
 
 
 def _advance_exports(limit: int = 5) -> int:
-    store.refresh()
+    if hasattr(store, "list_pending_export_jobs"):
+        jobs = store.list_pending_export_jobs(limit=limit)
+    else:
+        store.refresh()
+        jobs = list(store.exports.values())
     processed = 0
-    for job in list(store.exports.values()):
+    for job in jobs:
         if processed >= limit:
             break
         if job["status"] not in {"queued", "uploading"}:
@@ -141,8 +172,12 @@ def run_once() -> int:
     if SHUTDOWN_REQUESTED.is_set():
         logger.info("worker_shutdown_skipping_cycle")
         return 0
-    store.refresh()
-    candidates = [task for task in store.tasks.values() if task["stage"] in STAGES and task["status"] in {"queued", "running"} and task_is_runnable(task)]
+    if hasattr(store, "list_runnable_processing_tasks"):
+        tasks = store.list_runnable_processing_tasks(limit=20)
+    else:
+        store.refresh()
+        tasks = list(store.tasks.values())
+    candidates = [task for task in tasks if task["stage"] in STAGES and task["status"] in {"queued", "running"} and task_is_runnable(task)]
     processed = 0
     for task in sorted(candidates, key=lambda item: (item["updated_at"], item["created_at"]), reverse=True):
         if SHUTDOWN_REQUESTED.is_set():
@@ -177,7 +212,7 @@ def _verify_qstash_request(signature: str, raw_body: bytes) -> bool:
 class _WorkerHealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in {"/", "/health"}:
-            database_ok = bool(store.database and store.database.ping())
+            database_ok = _cached_database_ping()
             payload = json.dumps(
                 {
                     "status": "ok" if database_ok else "degraded",
@@ -254,32 +289,74 @@ def main() -> None:
         require_database = os.getenv("COGNIX_REQUIRE_DATABASE", "true" if os.getenv("COGNIX_ENV", "").strip().lower() == "production" else "false").strip().lower() in {"1", "true", "yes", "on"}
         if require_database and store.database is None:
             raise RuntimeError("COGNIX_REQUIRE_DATABASE is enabled but DATABASE_URL is not configured")
-        logger.info("worker_started persistence=%s database_configured=%s poll_seconds=%s", store.persistence_mode, bool(store.database), POLL_SECONDS)
+        logger.info(
+            "worker_started persistence=%s database_configured=%s poll_seconds=%s idle_max_seconds=%s",
+            store.persistence_mode,
+            bool(store.database),
+            POLL_SECONDS,
+            IDLE_MAX_POLL_SECONDS,
+        )
+        idle_wait = POLL_SECONDS
         while not SHUTDOWN_REQUESTED.is_set():
-            run_once()
-            if SHUTDOWN_REQUESTED.is_set(): break
-            try:
-                books_processed = process_queued_books(limit=2)
-                if books_processed: logger.info("book_processing_cycle processed=%d", books_processed)
-            except Exception as exc:
-                logger.warning("book_processing_cycle_failed error_type=%s", type(exc).__name__)
-            if SHUTDOWN_REQUESTED.is_set(): break
-            try:
-                indexed = asyncio.run(_index_unembedded_chunks())
-                if indexed: logger.info("embedding_index_cycle indexed=%d model=%s", indexed, embedding_provider.model)
-                completed_books = finalize_indexed_books()
-                ai_books = asyncio.run(advance_book_ai(limit=1))
-                if ai_books: logger.info("book_ai_cycle processed=%d", ai_books)
-                if completed_books: logger.info("book_processing_finalize completed=%d", completed_books)
-            except Exception as exc:
-                logger.warning("embedding_index_cycle_failed error_type=%s", type(exc).__name__)
-            if SHUTDOWN_REQUESTED.is_set(): break
-            enqueue_due_agent_schedules()
-            if SHUTDOWN_REQUESTED.is_set(): break
-            run_due_agent_jobs()
-            if SHUTDOWN_REQUESTED.is_set(): break
-            _advance_exports()
-            SHUTDOWN_REQUESTED.wait(max(0.0, POLL_SECONDS))
+            flags: dict[str, bool] | None = None
+            if store.database is not None and hasattr(store.database, "pending_work_flags"):
+                try:
+                    flags = store.database.pending_work_flags()
+                except Exception as exc:
+                    logger.warning("worker_pending_flags_failed error_type=%s", type(exc).__name__)
+                    flags = None
+
+            work_done = 0
+            if flags is None or flags.get("has_tasks"):
+                work_done += run_once()
+            if SHUTDOWN_REQUESTED.is_set():
+                break
+            if flags is None or flags.get("has_books_extract"):
+                try:
+                    books_processed = process_queued_books(limit=2)
+                    work_done += books_processed
+                    if books_processed:
+                        logger.info("book_processing_cycle processed=%d", books_processed)
+                except Exception as exc:
+                    logger.warning("book_processing_cycle_failed error_type=%s", type(exc).__name__)
+            if SHUTDOWN_REQUESTED.is_set():
+                break
+            if flags is None or flags.get("has_unembedded_chunks") or flags.get("has_books_finalize") or flags.get("has_books_ai"):
+                try:
+                    indexed = asyncio.run(_index_unembedded_chunks()) if (flags is None or flags.get("has_unembedded_chunks")) else 0
+                    work_done += indexed
+                    if indexed:
+                        logger.info("embedding_index_cycle indexed=%d model=%s", indexed, embedding_provider.model)
+                    completed_books = finalize_indexed_books() if (flags is None or flags.get("has_books_finalize")) else 0
+                    work_done += completed_books
+                    ai_books = asyncio.run(advance_book_ai(limit=1)) if (flags is None or flags.get("has_books_ai")) else 0
+                    work_done += ai_books
+                    if ai_books:
+                        logger.info("book_ai_cycle processed=%d", ai_books)
+                    if completed_books:
+                        logger.info("book_processing_finalize completed=%d", completed_books)
+                except Exception as exc:
+                    logger.warning("embedding_index_cycle_failed error_type=%s", type(exc).__name__)
+            if SHUTDOWN_REQUESTED.is_set():
+                break
+            if flags is None or flags.get("has_agent_schedules"):
+                work_done += enqueue_due_agent_schedules()
+            if SHUTDOWN_REQUESTED.is_set():
+                break
+            if flags is None or flags.get("has_agent_jobs"):
+                work_done += run_due_agent_jobs()
+            if SHUTDOWN_REQUESTED.is_set():
+                break
+            if flags is None or flags.get("has_exports"):
+                work_done += _advance_exports()
+
+            if work_done > 0 or (flags is not None and any(flags.values())):
+                idle_wait = ACTIVE_BURST_SECONDS
+                wait_seconds = ACTIVE_BURST_SECONDS
+            else:
+                idle_wait = min(IDLE_MAX_POLL_SECONDS, max(POLL_SECONDS, idle_wait * 2))
+                wait_seconds = idle_wait
+            SHUTDOWN_REQUESTED.wait(max(0.0, wait_seconds))
     finally:
         health_server.shutdown()
         health_server.server_close()

@@ -22,7 +22,7 @@ class ProcessingCreate(BaseModel):
 @router.post("", status_code=202)
 def create_processing_task(payload: ProcessingCreate, request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     source = get_source_for_request(request, payload.source_id)
     active = [
         task for task in store.list_tasks_for_owner(owner_id)
@@ -58,7 +58,7 @@ def create_processing_task(payload: ProcessingCreate, request: Request) -> dict:
         store.tasks[task_id] = task
         store.save_task(task)
     except psycopg.errors.UniqueViolation:
-        store.refresh()
+        store.refresh_if_needed()
         existing = next(
             (item for item in store.list_tasks_for_owner(owner_id)
              if item["source_id"] == payload.source_id and item["status"] in {"queued", "running"}),
@@ -80,7 +80,7 @@ def create_processing_task(payload: ProcessingCreate, request: Request) -> dict:
 @router.get("")
 def list_processing_tasks(request: Request) -> dict:
     owner_id = owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     items = store.list_tasks_for_owner(owner_id)
     return {"items": items, "total": len(items)}
 
@@ -88,14 +88,14 @@ def list_processing_tasks(request: Request) -> dict:
 @router.get("/{task_id}")
 def get_processing_task(task_id: str, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     return get_task_for_request(request, task_id)
 
 
 @router.post("/{task_id}/advance")
 def advance_processing_task(task_id: str, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     task = get_task_for_request(request, task_id)
     if task["status"] == "cancelled":
         raise HTTPException(status_code=409, detail="Processing task was superseded by a newer action")
@@ -117,7 +117,7 @@ def advance_processing_task(task_id: str, request: Request) -> dict:
 @router.post("/{task_id}/retry")
 def retry_processing_task(task_id: str, request: Request) -> dict:
     owner_for_request(request)
-    store.refresh()
+    store.refresh_if_needed()
     task = get_task_for_request(request, task_id)
     if task["status"] == "completed":
         raise HTTPException(status_code=409, detail="Completed processing tasks cannot be retried")
@@ -140,7 +140,7 @@ def retry_processing_task(task_id: str, request: Request) -> dict:
             "updated_at": now_iso(),
         }
     )
-    source = store.sources.get(task["source_id"])
+    source = store.get_source_unscoped(task["source_id"])
     if source:
         source = deepcopy(source)
         source["status"] = "processing"
