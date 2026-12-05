@@ -30,11 +30,11 @@ class MultiProviderRoutingTests(unittest.TestCase):
             names,
             ["gemini", "groq", "openrouter", "mistral", "cohere", "cloudflare", "huggingface"],
         )
-        self.assertEqual(groq.model, "llama-3.3-70b-versatile")
+        self.assertEqual(groq.model, "qwen/qwen3.8-27b")
         self.assertEqual(groq.url, "https://api.groq.com/openai/v1/chat/completions")
         self.assertEqual(
             cloudflare.url,
-            "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/chat/completions",
+            "https://api.cloudflare.com/client/v4/accounts/account/ai/run/@cf/meta/llama-3.1-8b-instruct",
         )
 
     def test_round_robin_schedule_rotates_provider_priority(self):

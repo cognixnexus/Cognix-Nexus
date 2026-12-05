@@ -24,6 +24,7 @@ import { AppShell } from '@/components/layout/app-shell';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
+import { getReady } from '@/lib/api';
 
 export interface StaticStage {
   id: string;
@@ -187,6 +188,21 @@ export default function WorkflowsPage() {
   const [isRunning, setIsRunning] = useState(false);
   const [activeRunningId, setActiveRunningId] = useState<string | null>(null);
   const [completedStageIds, setCompletedStageIds] = useState<string[]>([]);
+  const [backendStatus, setBackendStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+
+  useEffect(() => {
+    let active = true;
+    void getReady()
+      .then((res) => {
+        if (active) setBackendStatus(res.status === 'ready' ? 'online' : 'offline');
+      })
+      .catch(() => {
+        if (active) setBackendStatus('offline');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [logs, setLogs] = useState<LogEntry[]>([
     {
       id: 'log-1',
@@ -342,7 +358,11 @@ export default function WorkflowsPage() {
                 Agent Workflows & Knowledge Pipeline
               </h1>
               <Badge className="border-primary/30 bg-primary/10 text-primary">
-                Multi-Agent Static Engine
+                {backendStatus === 'online'
+                  ? 'Live Multi-Agent Engine'
+                  : backendStatus === 'offline'
+                    ? 'Local Fallback Mode'
+                    : 'Probing Engine...'}
               </Badge>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">

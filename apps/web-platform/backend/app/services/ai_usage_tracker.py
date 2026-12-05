@@ -127,7 +127,7 @@ def get_ai_usage_summary(project_name: str = "Cognix-Nexus") -> Dict[str, Any]:
             "date": _TODAY_DATE,
             "total_calls_today": sum(_CALLS_TODAY.values()),
             "active_chains": {
-                "chat_priority": ["gemini", "groq", "openrouter", "mistral", "cohere", "cloudflare", "huggingface"],
+                "chat_priority": ["gemini", "groq", "openrouter", "cohere", "cloudflare"],
                 "rag_priority": ["voyage", "cohere", "cloudflare", "openrouter"],
             },
             "providers": provider_stats,

@@ -18,7 +18,7 @@ class LLMRoute:
 # A provider is eligible only when its own API key is present.
 _DEFAULT_ROUTES: tuple[LLMRoute, ...] = (
     LLMRoute("gemini", "GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash"),
-    LLMRoute("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"),
+    LLMRoute("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b"),
     LLMRoute("openrouter", "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1/chat/completions", "openrouter/free"),
     LLMRoute("mistral", "MISTRAL_API_KEY", "https://api.mistral.ai/v1/chat/completions", "ministral-8b-latest"),
     LLMRoute("cohere", "COHERE_API_KEY", "https://api.cohere.ai/compatibility/v1/chat/completions", "command-a-03-2025"),
@@ -52,7 +52,7 @@ class LLMProvider:
                 account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
                 if not account_id:
                     continue
-                url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
+                url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{route.model}"
             routes.append(LLMRoute(route.name, route.api_key_env, url, route.model))
         return routes
 
@@ -81,6 +81,9 @@ class LLMProvider:
         }
         if route.name == "gemini":
             headers["x-goog-api-key"] = key_val
+        elif route.name == "openrouter":
+            headers["HTTP-Referer"] = os.getenv("CORS_ORIGIN", "https://cognix-nexus.vercel.app")
+            headers["X-Title"] = "Cognix Nexus"
         payload = {
             "model": route.model,
             "messages": [
@@ -95,7 +98,13 @@ class LLMProvider:
             response.raise_for_status()
             body = response.json()
         try:
-            content = body["choices"][0]["message"]["content"]
+            if "choices" in body:
+                content = body["choices"][0]["message"]["content"]
+            elif isinstance(body.get("result"), dict) and "response" in body["result"]:
+                raw_resp = body["result"]["response"]
+                content = str(raw_resp) if not isinstance(raw_resp, str) else raw_resp
+            else:
+                raise KeyError("choices")
         except (KeyError, IndexError, TypeError) as exc:
             raise RuntimeError("LLM provider returned an unexpected response") from exc
         if not isinstance(content, str) or not content.strip():
