@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.ownership import get_book_for_request, owner_for_request
+from app.services.brain_memory import fetch_relevant_notes, safe_soul_prefix, teach_brain_memory
 from app.services.embeddings import embedding_provider
 from app.services.llm import llm_provider
 from app.store import store
@@ -501,38 +502,66 @@ class SemanticQuery(BaseModel):
     limit: int = Field(default=8, ge=1, le=30)
 
 
+class BrainTeachRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    mode: str = Field(default="auto", pattern=r"^(auto|rule|note)$")
+    key: str | None = Field(default=None, max_length=120)
+    title: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/teach", status_code=201)
+def teach_brain(payload: BrainTeachRequest, request: Request) -> dict:
+    owner_id = _owner_id(request)
+    db = _db()
+    return teach_brain_memory(
+        db,
+        owner_id,
+        text=payload.text,
+        mode=payload.mode,
+        key=payload.key,
+        title=payload.title,
+    )
+
+
 @router.post("/query/semantic")
 async def semantic_query(payload: SemanticQuery, request: Request) -> dict:
     owner_id = _owner_id(request)
     db = _db()
-    if not embedding_provider.configured:
-        raise HTTPException(status_code=503, detail="Semantic embeddings are not configured")
-    vector = (await embedding_provider.embed([payload.q]))[0]
-    vector_literal = "[" + ",".join(str(float(v)) for v in vector) + "]"
     terms = [term for term in payload.q.lower().split() if term][:12]
     lexical_limit = min(50, max(payload.limit * 4, 12))
-    with db.connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT e.owner_id, e.content, e.model, "
-                "1 - (e.embedding_vector <=> %s::vector) AS similarity, "
-                "c.chapter_id, c.page_number, c.sequence "
-                "FROM embeddings e "
-                "JOIN chunks c ON c.id=e.owner_id "
-                "JOIN chapters ch ON ch.id=c.chapter_id "
-                "JOIN books b ON b.id=ch.book_id "
-                "WHERE e.embedding_vector IS NOT NULL AND e.owner_type='chunk' "
-                "AND b.owner_id=%s "
-                "ORDER BY e.embedding_vector <=> %s::vector LIMIT %s",
-                (vector_literal, owner_id, vector_literal, lexical_limit),
-            )
-            semantic_rows = cur.fetchall()
-            if terms:
-                like_parts = []
-                params = []
-                for term in terms:
-                    like_parts.append("lower(c.content) LIKE %s")
-                    params.append("%" + term[:80] + "%")
+    semantic_rows: list[dict] = []
+    if embedding_provider.configured:
+        try:
+            vector = (await embedding_provider.embed([payload.q]))[0]
+            vector_literal = "[" + ",".join(str(float(v)) for v in vector) + "]"
+            with db.connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT e.owner_id, e.content, e.model, "
+                        "1 - (e.embedding_vector <=> %s::vector) AS similarity, "
+                        "c.chapter_id, c.page_number, c.sequence "
+                        "FROM embeddings e "
+                        "JOIN chunks c ON c.id=e.owner_id "
+                        "JOIN chapters ch ON ch.id=c.chapter_id "
+                        "JOIN books b ON b.id=ch.book_id "
+                        "WHERE e.embedding_vector IS NOT NULL AND e.owner_type='chunk' "
+                        "AND b.owner_id=%s "
+                        "ORDER BY e.embedding_vector <=> %s::vector LIMIT %s",
+                        (vector_literal, owner_id, vector_literal, lexical_limit),
+                    )
+                    semantic_rows = cur.fetchall()
+        except Exception:
+            semantic_rows = []
+
+    lexical_rows: list[dict] = []
+    if terms:
+        like_parts = []
+        params = []
+        for term in terms:
+            like_parts.append("lower(c.content) LIKE %s")
+            params.append("%" + term[:80] + "%")
+        with db.connect() as conn:
+            with conn.cursor() as cur:
                 cur.execute(
                     "SELECT c.id AS owner_id, c.content, NULL::text AS model, "
                     "c.chapter_id, c.page_number, c.sequence "
@@ -544,8 +573,6 @@ async def semantic_query(payload: SemanticQuery, request: Request) -> dict:
                     (owner_id, *params, lexical_limit),
                 )
                 lexical_rows = cur.fetchall()
-            else:
-                lexical_rows = []
 
     # Reciprocal Rank Fusion (D14): combine semantic and lexical evidence
     # without pretending either ranking is ground truth.
@@ -572,26 +599,42 @@ async def semantic_query(payload: SemanticQuery, request: Request) -> dict:
         item["rrf_score"] += 1.0 / (k + rank)
     items = sorted(fused.values(), key=lambda item: item["rrf_score"], reverse=True)[:payload.limit]
 
+    soul_prefix = safe_soul_prefix(db, max_chars=1500)
+    matched_notes = fetch_relevant_notes(db, owner_id, payload.q, limit=5)
+
     answer = None
     citations: list[str] = []
-    message = "Evidence retrieved with hybrid semantic + lexical ranking. Configure at least one supported provider API key to enable cited answer synthesis."
-    if llm_provider.configured and items:
-        evidence = "\n\n".join(
-            f"[chunk:{item['chunk_id']}] rrf={item['rrf_score']:.5f}\\n{item['content'][:5000]}"
+    message = "Evidence retrieved with hybrid semantic + lexical ranking and saved notes."
+    if llm_provider.configured and (items or matched_notes or soul_prefix):
+        evidence_blocks = [
+            f"[chunk:{item['chunk_id']}] rrf={item['rrf_score']:.5f}\n{item['content'][:3000]}"
             for item in items
+        ]
+        for note in matched_notes:
+            evidence_blocks.append(
+                f"[note:{note['note_id']}] ({note['note_type']}) {note['title']}\n{note['content'][:1200]}"
+            )
+        evidence = "\n\n".join(evidence_blocks)[:12000]
+        system_prompt = (
+            (soul_prefix + "\n\n" if soul_prefix else "")
+            + "Answer using ONLY the supplied evidence (book chunks, saved user notes, and Soul preferences). "
+            + "Combine both older stored notes and newly retrieved passages into the clearest synthesized answer. "
+            + "Cite chunks as [chunk:ID] and notes as [note:ID]. Do not invent facts; if evidence is insufficient, say so."
         )
         answer = await llm_provider.complete(
-            "Answer only from the supplied evidence. Do not invent facts. "
-            "Cite every substantive statement with [chunk:ID]. If the evidence is insufficient, say so.",
-            f"Question: {payload.q}\n\nEvidence:\n{evidence}",
+            system_prompt,
+            f"Question: {payload.q}\n\nEvidence:\n{evidence}" if evidence else f"Question: {payload.q}",
         )
         citations = [item["chunk_id"] for item in items if f"[chunk:{item['chunk_id']}]" in answer]
-        message = "Answer synthesized from hybrid retrieved evidence; citations identify supporting chunks."
+        citations.extend([note["note_id"] for note in matched_notes if f"[note:{note['note_id']}]" in answer])
+        message = "Answer synthesized from Soul rules, saved notes, and hybrid retrieved evidence."
     return {
         "query": payload.q,
-        "mode": "hybrid_rrf_rag" if answer else "hybrid_rrf_evidence",
+        "mode": "hybrid_rrf_rag" if answer else ("hybrid_rrf_evidence" if embedding_provider.configured else "lexical_notes_evidence"),
         "answer": answer,
         "citations": citations,
+        "soul_active": bool(soul_prefix),
+        "notes": matched_notes,
         "items": items,
         "total": len(items),
         "message": message,

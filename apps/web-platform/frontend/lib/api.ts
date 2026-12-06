@@ -351,6 +351,13 @@ export function semanticBrainQuery(q: string, limit = 8) {
     mode: string;
     answer: string | null;
     citations: string[];
+    soul_active?: boolean;
+    notes?: Array<{
+      note_id: string;
+      title: string;
+      content: string;
+      note_type: string;
+    }>;
     message: string;
     total: number;
     items: Array<{
@@ -368,6 +375,26 @@ export function semanticBrainQuery(q: string, limit = 8) {
   }>('/brain/query/semantic', {
     method: 'POST',
     body: JSON.stringify({ q, limit }),
+  });
+}
+
+export function teachBrainMemory(payload: {
+  text: string;
+  mode?: 'auto' | 'rule' | 'note';
+  key?: string;
+  title?: string;
+}) {
+  return request<{
+    saved_as: 'rule' | 'note';
+    id?: string;
+    key?: string;
+    title?: string;
+    value?: string;
+    content?: string;
+    message: string;
+  }>('/brain/teach', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 

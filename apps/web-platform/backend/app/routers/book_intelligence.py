@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.ownership import get_book_for_request, owner_for_request
+from app.services.brain_memory import safe_soul_prefix
 from app.services.llm import llm_provider
 from app.store import store
 
@@ -239,9 +240,11 @@ async def _synthesize(payload: SynthesisRequest, request: Request, derived: bool
         "[knowledge:%s] %s: %s" % (row["id"], row["title"] or row["knowledge_type"], row["content"])
         for row in rows
     )
+    soul_prefix = safe_soul_prefix(database, max_chars=1200)
     system = (
-        "You create a transformative study artifact from source-linked knowledge. "
-        "Do not invent facts or reproduce source books verbatim. Preserve disagreement and cite [knowledge:ID]."
+        (soul_prefix + "\n\n" if soul_prefix else "")
+        + "You create a transformative study artifact from source-linked knowledge. "
+        + "Do not invent facts or reproduce source books verbatim. Preserve disagreement and cite [knowledge:ID]."
     )
     content = await llm_provider.complete(
         system,
