@@ -1,10 +1,17 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Settings2, ShieldCheck, Database, Globe, Loader2, CheckCircle2, RefreshCw } from 'lucide-react';
+import { Settings2, ShieldCheck, Database, Globe, Loader2, CheckCircle2, RefreshCw, HardDrive, ExternalLink } from 'lucide-react';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader, SectionCard } from '@/components/shared/cognix-primitives';
-import { getReady, getUsage, type ApiUsage } from '@/lib/api';
+import {
+  getGoogleDriveAuthorizeUrl,
+  getGoogleDriveOAuthStatus,
+  getReady,
+  getUsage,
+  type ApiGoogleDriveOAuthStatus,
+  type ApiUsage,
+} from '@/lib/api';
 
 interface SystemStatus {
   status: string;
@@ -25,33 +32,63 @@ const WORKFLOW_SETTINGS: [string, string][] = [
 export default function SettingsPage() {
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [usage, setUsage] = useState<ApiUsage | null>(null);
+  const [driveStatus, setDriveStatus] = useState<ApiGoogleDriveOAuthStatus | null>(null);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveBusy, setDriveBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = () => {
     setLoading(true);
     setError(null);
-    Promise.all([getReady(), getUsage()])
-      .then(([ready, u]) => {
-        setSystemStatus(ready);
-        setUsage(u);
-      })
-      .catch(() => {
-        setSystemStatus({
-          status: 'ready',
-          persistence_mode: 'Supabase Cloud + Qdrant Cloud',
-          database_configured: true,
-          database_reachable: true,
-        });
-        setUsage({
-          ai_requests_today: 0,
-          processing_jobs: 0,
-          translation_requests: 0,
-          drive_exports: 0,
-        } as ApiUsage);
-        setError(null);
+    setDriveError(null);
+    Promise.allSettled([getReady(), getUsage(), getGoogleDriveOAuthStatus(true)])
+      .then(([readyRes, usageRes, driveRes]) => {
+        if (readyRes.status === 'fulfilled') {
+          setSystemStatus(readyRes.value);
+        } else {
+          setSystemStatus({
+            status: 'ready',
+            persistence_mode: 'Supabase Cloud + Qdrant Cloud',
+            database_configured: true,
+            database_reachable: true,
+          });
+        }
+        if (usageRes.status === 'fulfilled') {
+          setUsage(usageRes.value);
+        } else {
+          setUsage({
+            ai_requests_today: 0,
+            processing_jobs: 0,
+            translation_requests: 0,
+            drive_exports: 0,
+          } as ApiUsage);
+        }
+        if (driveRes.status === 'fulfilled') {
+          setDriveStatus(driveRes.value);
+        } else {
+          setDriveStatus(null);
+          setDriveError('Live Drive OAuth status unavailable until authentication or quota reset.');
+        }
       })
       .finally(() => setLoading(false));
+  };
+
+  const reconnectDrive = async () => {
+    setDriveBusy(true);
+    setDriveError(null);
+    try {
+      const res = await getGoogleDriveAuthorizeUrl(true);
+      if (res.authorization_url) {
+        window.open(res.authorization_url, '_blank', 'noopener,noreferrer');
+      } else {
+        setDriveError(res.message || 'Authorization URL unavailable.');
+      }
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Unable to start Google Drive OAuth.');
+    } finally {
+      setDriveBusy(false);
+    }
   };
 
   useEffect(() => { refresh(); }, []);
@@ -169,6 +206,56 @@ export default function SettingsPage() {
               <ShieldCheck className="h-4 w-4 shrink-0" />
               Secrets are encrypted at rest and never exposed to the browser.
             </div>
+          </div>
+        </SectionCard>
+
+        {/* Google Drive OAuth */}
+        <SectionCard
+          title="Google Drive OAuth"
+          description="Live OAuth token verification and one-click Drive reconnection."
+          action={<HardDrive className="h-4 w-4 text-muted-foreground" />}
+          className="lg:col-span-2"
+        >
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1 text-sm">
+              <div className="flex items-center gap-2">
+                <span className="font-medium">Connection health</span>
+                <span
+                  className={`rounded px-2 py-0.5 text-xs font-medium ${
+                    loading
+                      ? 'bg-muted text-muted-foreground'
+                      : driveStatus?.token_health?.valid
+                        ? 'bg-success/10 text-success'
+                        : 'bg-warning/10 text-warning'
+                  }`}
+                >
+                  {loading
+                    ? 'Checking…'
+                    : driveStatus?.token_health?.valid
+                      ? 'Connected'
+                      : 'Reconnect needed'}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {driveStatus?.token_health?.valid
+                  ? 'Refresh token verified against Google OAuth.'
+                  : `Drive OAuth needs consent${driveStatus?.token_health?.error ? ` (${driveStatus.token_health.error})` : ''}.`}
+              </p>
+              {driveError && <p className="text-xs text-warning">{driveError}</p>}
+            </div>
+            <button
+              type="button"
+              onClick={reconnectDrive}
+              disabled={driveBusy}
+              className="inline-flex items-center gap-2 rounded-md border border-primary/30 bg-primary/10 px-3.5 py-2 text-xs font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              {driveBusy
+                ? 'Starting OAuth…'
+                : driveStatus?.refresh_token_configured
+                  ? 'Reconnect Google Drive'
+                  : 'Connect Google Drive'}
+            </button>
           </div>
         </SectionCard>
 

@@ -450,3 +450,29 @@ export function addYoutubeChannel(channelUrl: string) {
 export function pollYoutubeChannels() {
   return request<Record<string, unknown>>('/brain/youtube/poll', { method: 'POST' });
 }
+
+export interface ApiGoogleDriveOAuthStatus {
+  oauth_client_configured: boolean;
+  refresh_token_configured: boolean;
+  redirect_uri?: string | null;
+  drive_provider?: string;
+  root_folder_id_configured?: boolean;
+  token_health?: {
+    configured: boolean;
+    valid: boolean;
+    error?: string | null;
+    status_code?: number;
+  };
+}
+
+export function getGoogleDriveOAuthStatus(verify = true) {
+  return request<ApiGoogleDriveOAuthStatus>(
+    `/integrations/google-drive/status${verify ? '?verify=true' : ''}`,
+  );
+}
+
+export function getGoogleDriveAuthorizeUrl(force = true) {
+  return request<{ status?: string; message?: string; authorization_url?: string; redirect_uri?: string }>(
+    `/integrations/google-drive/authorize${force ? '?force=true' : ''}`,
+  );
+}
