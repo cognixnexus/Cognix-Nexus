@@ -25,12 +25,79 @@ class ExportPackage:
 def build_export_package(source_id: str, date: str) -> ExportPackage:
     return ExportPackage(source_id, f"/cognix-nexus/{date}/{source_id}/", ("source.json", "original-reference.txt", "summary.md", "myanmar-summary.md", "claims.json", "review.json"))
 
+def _env_first(*names: str) -> str:
+    """Return the first non-empty stripped environment variable among aliases."""
+    for name in names:
+        value = os.getenv(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def oauth_client_configured() -> bool:
+    """Return True when Google OAuth client credentials and redirect URI are present."""
+    return bool(
+        _env_first("GOOGLE_CLIENT_ID", "GOOGLE_DRIVE_CLIENT_ID")
+        and _env_first("GOOGLE_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET")
+        and _env_first("GOOGLE_REDIRECT_URI", "GOOGLE_DRIVE_REDIRECT_URI")
+    )
+
+
 def google_configured() -> bool:
-    return all(os.getenv(name, "").strip() for name in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "GOOGLE_REFRESH_TOKEN"))
+    return bool(
+        oauth_client_configured()
+        and _env_first("GOOGLE_REFRESH_TOKEN", "GOOGLE_DRIVE_REFRESH_TOKEN")
+    )
+
+
+def google_oauth_summary() -> dict[str, object]:
+    """Return non-secret Google Drive configuration metadata."""
+    return {
+        "oauth_client_configured": oauth_client_configured(),
+        "refresh_token_configured": bool(_env_first("GOOGLE_REFRESH_TOKEN", "GOOGLE_DRIVE_REFRESH_TOKEN")),
+        "redirect_uri": _env_first("GOOGLE_REDIRECT_URI", "GOOGLE_DRIVE_REDIRECT_URI") or None,
+        "drive_provider": os.getenv("COGNIX_DRIVE_PROVIDER", "mock").strip().lower(),
+        "root_folder_id_configured": bool(os.getenv("GOOGLE_DRIVE_ROOT_FOLDER_ID", "").strip()),
+    }
+
+
+def check_refresh_token_health() -> dict[str, object]:
+    """Verify the configured refresh token with Google without returning credentials."""
+    client_id = _env_first("GOOGLE_CLIENT_ID", "GOOGLE_DRIVE_CLIENT_ID")
+    client_secret = _env_first("GOOGLE_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET")
+    refresh_token = _env_first("GOOGLE_REFRESH_TOKEN", "GOOGLE_DRIVE_REFRESH_TOKEN")
+    if not (client_id and client_secret and refresh_token):
+        return {"configured": False, "valid": False, "error": "missing_credentials"}
+    import httpx
+    try:
+        resp = httpx.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+                "grant_type": "refresh_token",
+            },
+            timeout=8.0,
+        )
+        if resp.status_code == 200:
+            return {"configured": True, "valid": True, "error": None}
+        payload = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+        return {
+            "configured": True,
+            "valid": False,
+            "status_code": resp.status_code,
+            "error": str(payload.get("error") or f"http_{resp.status_code}"),
+        }
+    except Exception as exc:
+        return {"configured": True, "valid": False, "error": type(exc).__name__}
+
 
 def _oauth_state() -> str:
     issued_at = str(int(time.time()))
-    secret = os.environ["GOOGLE_CLIENT_SECRET"].encode("utf-8")
+    secret = _env_first("GOOGLE_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET").encode("utf-8")
+    if not secret:
+        raise RuntimeError("GOOGLE_CLIENT_SECRET is required")
     signature = hmac.digest(secret, issued_at.encode("ascii"), "sha256").hex()
     return base64.urlsafe_b64encode(f"{issued_at}.{signature}".encode("ascii")).decode("ascii").rstrip("=")
 
@@ -44,21 +111,31 @@ def verify_oauth_state(state: str, max_age_seconds: int = 600) -> bool:
         return False
     if abs(int(time.time()) - issued) > max_age_seconds:
         return False
-    secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").encode("utf-8")
+    secret = _env_first("GOOGLE_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET").encode("utf-8")
     expected = hmac.digest(secret, issued_at.encode("ascii"), "sha256").hex()
     return bool(secret) and hmac.compare_digest(signature, expected)
 
 
 def authorization_url() -> str:
     from google_auth_oauthlib.flow import Flow
-    flow = Flow.from_client_config({"web": {"client_id": os.environ["GOOGLE_CLIENT_ID"], "client_secret": os.environ["GOOGLE_CLIENT_SECRET"], "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token", "redirect_uris": [os.environ["GOOGLE_REDIRECT_URI"]]}}, scopes=SCOPES)
-    flow.redirect_uri = os.environ["GOOGLE_REDIRECT_URI"]
+    client_id = _env_first("GOOGLE_CLIENT_ID", "GOOGLE_DRIVE_CLIENT_ID")
+    client_secret = _env_first("GOOGLE_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET")
+    redirect_uri = _env_first("GOOGLE_REDIRECT_URI", "GOOGLE_DRIVE_REDIRECT_URI")
+    if not (client_id and client_secret and redirect_uri):
+        raise RuntimeError("GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI are required")
+    flow = Flow.from_client_config({"web": {"client_id": client_id, "client_secret": client_secret, "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token", "redirect_uris": [redirect_uri]}}, scopes=SCOPES)
+    flow.redirect_uri = redirect_uri
     return flow.authorization_url(access_type="offline", prompt="consent", include_granted_scopes="true", state=_oauth_state())[0]
 
 def exchange_code(code: str) -> dict[str, str]:
     from google_auth_oauthlib.flow import Flow
-    flow = Flow.from_client_config({"web": {"client_id": os.environ["GOOGLE_CLIENT_ID"], "client_secret": os.environ["GOOGLE_CLIENT_SECRET"], "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token", "redirect_uris": [os.environ["GOOGLE_REDIRECT_URI"]]}}, scopes=SCOPES)
-    flow.redirect_uri = os.environ["GOOGLE_REDIRECT_URI"]
+    client_id = _env_first("GOOGLE_CLIENT_ID", "GOOGLE_DRIVE_CLIENT_ID")
+    client_secret = _env_first("GOOGLE_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET")
+    redirect_uri = _env_first("GOOGLE_REDIRECT_URI", "GOOGLE_DRIVE_REDIRECT_URI")
+    if not (client_id and client_secret and redirect_uri):
+        raise RuntimeError("GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI are required")
+    flow = Flow.from_client_config({"web": {"client_id": client_id, "client_secret": client_secret, "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token", "redirect_uris": [redirect_uri]}}, scopes=SCOPES)
+    flow.redirect_uri = redirect_uri
     flow.fetch_token(code=code)
     if not flow.credentials.refresh_token:
         raise RuntimeError("Google did not return a refresh token; revoke consent and authorize again")
@@ -73,7 +150,7 @@ def upload_export(source: dict, package: ExportPackage) -> str:
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaInMemoryUpload
-    credentials = Credentials(token=None, refresh_token=os.environ["GOOGLE_REFRESH_TOKEN"], token_uri="https://oauth2.googleapis.com/token", client_id=os.environ["GOOGLE_CLIENT_ID"], client_secret=os.environ["GOOGLE_CLIENT_SECRET"])
+    credentials = Credentials(token=None, refresh_token=_env_first("GOOGLE_REFRESH_TOKEN", "GOOGLE_DRIVE_REFRESH_TOKEN"), token_uri="https://oauth2.googleapis.com/token", client_id=_env_first("GOOGLE_CLIENT_ID", "GOOGLE_DRIVE_CLIENT_ID"), client_secret=_env_first("GOOGLE_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET"))
     service = build("drive", "v3", credentials=credentials, cache_discovery=False)
     root_id = os.getenv("GOOGLE_DRIVE_ROOT_FOLDER_ID", "").strip() or None
     folder_id = _find_or_create_folder(service, source["id"], root_id)

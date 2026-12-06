@@ -147,6 +147,35 @@ class StorageContractTests(unittest.TestCase):
         self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", body)
         self.assertNotIn("GOOGLE_REFRESH_TOKEN", body)
 
+    def test_google_drive_authorize_force_and_api_callback_route(self):
+        client = TestClient(app)
+        env = {
+            "COGNIX_DEV_MODE": "true",
+            "GOOGLE_CLIENT_ID": "test-client-id",
+            "GOOGLE_CLIENT_SECRET": "test-client-secret",
+            "GOOGLE_REDIRECT_URI": "https://cognix-core-ypak.onrender.com/api/integrations/google-drive/callback",
+            "GOOGLE_REFRESH_TOKEN": "expired-token",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            default_res = client.get("/integrations/google-drive/authorize")
+            self.assertEqual(default_res.status_code, 200)
+            self.assertEqual(default_res.json().get("status"), "configured")
+
+            force_res = client.get("/api/integrations/google-drive/authorize?force=true")
+            self.assertEqual(force_res.status_code, 200)
+            self.assertIn("authorization_url", force_res.json())
+            self.assertIn("prompt=consent", force_res.json()["authorization_url"])
+
+            status_res = client.get("/api/integrations/google-drive/status")
+            self.assertEqual(status_res.status_code, 200)
+            self.assertTrue(status_res.json()["oauth_client_configured"])
+            self.assertNotIn("expired-token", status_res.text)
+
+        # Ensure /api/integrations/google-drive/callback is public (returns 400 invalid state, never 401/404).
+        with patch.dict(os.environ, {**env, "COGNIX_DEV_MODE": "false", "COGNIX_AUTH_REQUIRED": "true"}, clear=False):
+            cb_res = client.get("/api/integrations/google-drive/callback?code=abc&state=bad-state")
+            self.assertEqual(cb_res.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

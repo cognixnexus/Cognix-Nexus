@@ -348,6 +348,7 @@ def _register_api_routes(target):
 
 
 _register_api_routes(app)
+app.include_router(integrations.router, prefix="/api")
 
 v1_app = FastAPI(
     docs_url="/docs" if os.getenv("COGNIX_ENV", "development").lower() != "production" else None,
