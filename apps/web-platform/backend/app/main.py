@@ -207,8 +207,13 @@ async def request_context(request: Request, call_next):
             raise
     response.headers["x-request-id"] = request_id
 
-    # Best-effort request telemetry (skip health/readiness probes and OPTIONS to prevent DB bloat).
-    if store.database is not None and request.method != "OPTIONS" and request.url.path not in {"/", "/health", "/ready", "/favicon.ico"}:
+    # Best-effort request telemetry: off by default so per-request inserts don't bloat Supabase storage.
+    if (
+        store.database is not None
+        and _env_flag("COGNIX_OBSERVABILITY_DB_ENABLED", "false")
+        and request.method != "OPTIONS"
+        and request.url.path not in {"/", "/health", "/ready", "/favicon.ico"}
+    ):
         try:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
             with store.database.connect() as conn:

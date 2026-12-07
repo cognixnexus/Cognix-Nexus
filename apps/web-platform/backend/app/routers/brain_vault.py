@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 
 from app.ownership import get_book_for_request, owner_for_request
 from app.services.book_storage import BookBinaryStorage
+from app.services.brain_memory import fetch_relevant_notes, safe_soul_prefix
+from app.services.llm import llm_provider
 from app.services.upload_limits import UploadTooLargeError, read_upload_limited
 from app.store import now_iso, store
 
@@ -317,14 +319,15 @@ def get_graph(request: Request) -> dict:
 
 
 @router.get("/query")
-def query_brain(q: str, request: Request, limit: int = 12) -> dict:
+async def query_brain(q: str, request: Request, limit: int = 12) -> dict:
     owner_id = owner_for_request(request)
     query = q.strip()
     if not query:
         raise HTTPException(status_code=400, detail="Query is required")
     limit = max(1, min(limit, 50))
+    terms = [term for term in query.lower().split() if term]
+    items: list[dict] = []
     if store.database is not None:
-        terms = [term for term in query.lower().split() if term]
         pattern = "%" + "%".join(terms) + "%"
         with store.database.connect() as conn:
             with conn.cursor() as cur:
@@ -355,7 +358,6 @@ def query_brain(q: str, request: Request, limit: int = 12) -> dict:
                         (owner_id, pattern, limit),
                     )
                 rows = cur.fetchall()
-        items = []
         for row in rows:
             haystack = row["content"].lower()
             score = sum(haystack.count(term) for term in terms)
@@ -366,23 +368,58 @@ def query_brain(q: str, request: Request, limit: int = 12) -> dict:
                 "score": score, "content": row["content"],
             })
         items.sort(key=lambda item: item["score"], reverse=True)
-        return {
-            "query": q, "mode": "evidence_search", "answer": None,
-            "items": items, "total": len(items),
-            "message": "Semantic embeddings and LLM synthesis are not enabled yet; results are evidence-ranked text matches.",
-        }
-    query = query.lower()
-    terms = [term for term in query.split() if term]
-    evidence = []
-    for book in store.list_brain_books_for_owner(owner_id):
-        for chapter in book["chapters"]:
-            for chunk in chapter["chunks"]:
-                score = sum(chunk["content"].lower().count(term) for term in terms)
-                if score:
-                    evidence.append({"book_id": book["id"], "book_title": book["title"], "chapter_id": chapter["id"], "chunk_id": chunk["id"], "score": score, "content": chunk["content"]})
-    evidence.sort(key=lambda item: item["score"], reverse=True)
-    return {"query": q, "mode": "evidence_search", "answer": None, "items": evidence[:limit], "total": len(evidence),
-            "message": "Semantic embeddings and LLM synthesis are not enabled yet; results are evidence-ranked text matches."}
+    else:
+        for book in store.list_brain_books_for_owner(owner_id):
+            for chapter in book["chapters"]:
+                for chunk in chapter["chunks"]:
+                    score = sum(chunk["content"].lower().count(term) for term in terms)
+                    if score:
+                        items.append({
+                            "book_id": book["id"], "book_title": book["title"],
+                            "chapter_id": chapter["id"], "chunk_id": chunk["id"],
+                            "score": score, "content": chunk["content"],
+                        })
+        items.sort(key=lambda item: item["score"], reverse=True)
+        items = items[:limit]
+
+    notes = fetch_relevant_notes(store.database, owner_id, q, limit=3)
+    soul = safe_soul_prefix(store.database, owner_id)
+    answer: str | None = None
+    ai_provider: str | None = None
+    if (items or notes) and llm_provider.configured:
+        evidence_lines = [
+            f"[{i}] {it.get('book_title', 'Book')}: {str(it.get('content', ''))[:500]}"
+            for i, it in enumerate(items[:6], start=1)
+        ]
+        for note in notes:
+            evidence_lines.append(f"[Note: {note['title']}] {note['content'][:300]}")
+        system_prompt = (
+            f"{soul}"
+            "You answer Brain Vault queries strictly using the provided book excerpts and taught notes. "
+            "Cite source titles when summarizing."
+        )
+        user_prompt = f"Query: {query}\n\nVault Evidence:\n" + "\n".join(evidence_lines)
+        try:
+            answer = await llm_provider.complete(system_prompt, user_prompt)
+            ai_provider = llm_provider.last_provider
+        except Exception:
+            answer = None
+
+    message = (
+        f"Synthesized grounded answer via {ai_provider} from {len(items)} excerpts and {len(notes)} notes."
+        if answer
+        else "Evidence search matched vault excerpts; configure or wake an LLM provider for synthesized answers."
+    )
+    return {
+        "query": q,
+        "mode": "evidence_search",
+        "answer": answer,
+        "ai_provider": ai_provider,
+        "items": items,
+        "notes_referenced": len(notes),
+        "total": len(items),
+        "message": message,
+    }
 
 
 @router.post("/concept-links", status_code=201)
@@ -526,22 +563,77 @@ async def chat_with_library(payload: LibraryChatRequest, request: Request):
     if payload.book_ids:
         books = [b for b in books if b.get("id") in payload.book_ids]
 
-    matching_sources = []
-    for b in books[:payload.max_sources]:
-        matching_sources.append({
+    selected_books = books[:payload.max_sources]
+    matching_sources = [
+        {
             "book_id": b.get("id"),
             "title": b.get("title"),
             "author": b.get("author") or "Unknown",
-            "category": b.get("category", "Unclassified")
-        })
+            "category": b.get("category", "Unclassified"),
+        }
+        for b in selected_books
+    ]
 
-    synthesis_summary = (
-        f"Cross-library synthesis for: '{payload.query}'. "
-        f"Synthesized evidence from {len(matching_sources)} books in your knowledge vault."
-    )
+    terms = [t for t in payload.query.lower().split() if len(t) > 1][:8]
+    snippets: list[str] = []
+    for b in selected_books:
+        title = b.get("title") or "Untitled"
+        book_chunks = [
+            ch_chunk
+            for chap in (b.get("chapters") or [])
+            for ch_chunk in (chap.get("chunks") or [])
+        ]
+        scored = []
+        for chk in book_chunks:
+            txt = str(chk.get("content") or "").strip()
+            if not txt:
+                continue
+            low = txt.lower()
+            score = sum(low.count(t) for t in terms) if terms else 1
+            scored.append((score, txt))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        for _, txt in scored[:2]:
+            snippets.append(f"[{title}] {txt[:500]}")
+
+    notes = fetch_relevant_notes(store.database, owner_id, payload.query, limit=3)
+    for n in notes:
+        snippets.append(f"[Note: {n['title']}] {n['content'][:300]}")
+
+    ai_provider: str | None = None
+    synthesis_summary: str | None = None
+    if snippets and llm_provider.configured:
+        soul = safe_soul_prefix(store.database, owner_id)
+        system_prompt = (
+            f"{soul}"
+            "You synthesize cross-library answers strictly from the provided book excerpts and user notes. "
+            "Compare viewpoints across sources concisely and mention book titles."
+        )
+        user_prompt = f"Question: {payload.query}\n\nLibrary Excerpts:\n" + "\n".join(snippets[:10])
+        try:
+            synthesis_summary = await llm_provider.complete(system_prompt, user_prompt)
+            ai_provider = llm_provider.last_provider
+        except Exception:
+            synthesis_summary = None
+
+    if not synthesis_summary:
+        if snippets:
+            excerpt_preview = " | ".join(s[:160] for s in snippets[:3])
+            synthesis_summary = (
+                f"Matched {len(snippets)} excerpts across {len(matching_sources)} books for "
+                f"'{payload.query}': {excerpt_preview}"
+            )
+            ai_provider = "extractive_fallback"
+        else:
+            synthesis_summary = (
+                f"No matching passages found across {len(matching_sources)} selected books for '{payload.query}'."
+            )
+            ai_provider = "none"
+
     return {
         "query": payload.query,
         "synthesis": synthesis_summary,
+        "ai_provider": ai_provider,
         "books_referenced": matching_sources,
-        "status": "completed"
+        "excerpts_used": len(snippets),
+        "status": "completed",
     }

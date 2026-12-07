@@ -56,8 +56,8 @@ _DEFAULT_ROUTES: tuple[EmbeddingRoute, ...] = (
         "openrouter",
         "OPENROUTER_API_KEY",
         "https://openrouter.ai/api/v1/embeddings",
-        "liquid/lfm-2.5-embedding-350m:free",
-        (1024,),
+        "nvidia/nemotron-3.5-embed-1b:free",
+        (2048,),
     ),
 )
 
