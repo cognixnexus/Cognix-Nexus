@@ -124,7 +124,7 @@ class BrainMemoryTests(unittest.TestCase):
         headers = {"Authorization": f"Bearer {token}"}
 
         with (
-            patch.dict(os.environ, {"COGNIX_AUTH_REQUIRED": "true", "COGNIX_JWT_SECRET": secret}, clear=False),
+            patch.dict(os.environ, {"COGNIX_AUTH_REQUIRED": "true", "COGNIX_DEV_MODE": "false", "COGNIX_JWT_SECRET": secret}, clear=False),
             patch("app.routers.brain_advanced.store.database", fake_db),
             patch("app.routers.brain_advanced.embedding_provider") as emb_mock,
             patch("app.routers.brain_advanced.llm_provider") as llm_mock,
