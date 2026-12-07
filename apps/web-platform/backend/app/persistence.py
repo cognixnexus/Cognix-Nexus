@@ -539,29 +539,35 @@ class Database:
             conn.commit()
 
     def load_state(self) -> dict[str, Any]:
+        row_limit = max(1, int(os.getenv("COGNIX_LOAD_STATE_LIMIT", "2000")))
+        claims_limit = max(row_limit, int(os.getenv("COGNIX_LOAD_STATE_CLAIMS_LIMIT", "10000")))
         with self.connect() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM sources ORDER BY created_at")
-                source_rows = cur.fetchall()
+                cur.execute("SELECT * FROM sources ORDER BY created_at DESC LIMIT %s", (row_limit,))
+                source_rows = list(reversed(cur.fetchall()))
                 sources = {row["id"]: self._source_row(row) for row in source_rows}
                 source_owners = {row["id"]: row.get("owner_id") for row in source_rows}
-                cur.execute("SELECT * FROM claims ORDER BY created_at")
-                for row in cur.fetchall():
-                    source = sources.get(row["source_id"])
-                    if source is not None:
-                        source["claims"].append(self._claim_row(row))
-                cur.execute("SELECT * FROM processing_tasks ORDER BY created_at")
-                tasks = {row["id"]: self._task_row(row) for row in cur.fetchall()}
-                cur.execute("SELECT * FROM reviews ORDER BY created_at")
-                reviews = {row["source_id"]: self._review_row(row) for row in cur.fetchall()}
-                cur.execute("SELECT * FROM export_jobs ORDER BY created_at")
-                exports = {row["id"]: self._export_row(row) for row in cur.fetchall()}
+                if sources:
+                    cur.execute(
+                        "SELECT * FROM claims WHERE source_id = ANY(%s) ORDER BY created_at DESC LIMIT %s",
+                        (list(sources), claims_limit),
+                    )
+                    for row in reversed(cur.fetchall()):
+                        source = sources.get(row["source_id"])
+                        if source is not None:
+                            source["claims"].append(self._claim_row(row))
+                cur.execute("SELECT * FROM processing_tasks ORDER BY created_at DESC LIMIT %s", (row_limit,))
+                tasks = {row["id"]: self._task_row(row) for row in reversed(cur.fetchall())}
+                cur.execute("SELECT * FROM reviews ORDER BY created_at DESC LIMIT %s", (row_limit,))
+                reviews = {row["source_id"]: self._review_row(row) for row in reversed(cur.fetchall())}
+                cur.execute("SELECT * FROM export_jobs ORDER BY created_at DESC LIMIT %s", (row_limit,))
+                exports = {row["id"]: self._export_row(row) for row in reversed(cur.fetchall())}
                 export_keys = {row["idempotency_key"]: row["id"] for row in exports.values()}
-                cur.execute("SELECT * FROM activity_events ORDER BY created_at DESC")
+                cur.execute("SELECT * FROM activity_events ORDER BY created_at DESC LIMIT %s", (row_limit,))
                 activity = [self._activity_row(row) for row in cur.fetchall()]
                 # Keep startup state bounded: chapters/chunks are loaded on demand by book APIs.
-                cur.execute("SELECT * FROM books ORDER BY created_at")
-                book_rows = cur.fetchall()
+                cur.execute("SELECT * FROM books ORDER BY created_at DESC LIMIT %s", (row_limit,))
+                book_rows = list(reversed(cur.fetchall()))
                 books = {row["id"]: self._book_row(row) for row in book_rows}
                 book_owners = {row["id"]: row.get("owner_id") for row in book_rows}
         return {
