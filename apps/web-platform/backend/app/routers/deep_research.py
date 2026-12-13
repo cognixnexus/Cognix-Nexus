@@ -32,7 +32,7 @@ class DeepResearchResponse(BaseModel):
 
 @router.get("/search", response_model=DeepResearchResponse)
 async def live_fact_search(
-    q: str = Query(..., description="Fact-check or research search query")
+    q: str = Query(..., min_length=1, max_length=300, description="Fact-check or research search query")
 ):
     """
     Real-time web search and knowledge synthesis.
@@ -77,31 +77,45 @@ async def live_fact_search(
         # Graceful fallback if network is constrained
         pass
 
-    # Fallback default source if query yielded minimal direct abstract
+    live_source_count = len(sources)
+
+    # A fallback is a navigation hint, not an independently verified citation.
+    # Do not present it as a fact-checked result when the upstream source was
+    # unavailable or did not return a usable answer.
     if not sources:
         sources.append(FactSource(
             title=f"Research on: {clean_q}",
             url=f"https://en.wikipedia.org/wiki/{urllib.parse.quote(clean_q)}",
-            snippet=f"Latest indexed synthesis regarding {clean_q}. Extracted across verified semantic corpus.",
-            source="Cognix Global Archive",
-            relevance_score=0.91
+            snippet=f"No live citation was returned. Open this suggested starting point and verify it before relying on it.",
+            source="Cognix fallback suggestion",
+            relevance_score=0.0
         ))
 
-    summary_en = f"Deep research synthesis for '{clean_q}'. Found {len(sources)} verified source(s) with cross-corroborated citations."
-    summary_my = f"'{clean_q}' နှင့်ပတ်သက်သည့် အချက်အလက်များကို အချိန်နှင့်တပြေးညီ ရှာဖွေစိစစ်ပြီးစီးပါသည်။ ခိုင်မာသော သတင်းရင်းမြစ် {len(sources)} ခုမှ စစ်ဆေးတွေ့ရှိချက်များကို အနှစ်ချုပ် ဖော်ပြထားပါသည်။"
-
-    takeaways = [
-        f"Primary insight verified from {sources[0].source}.",
-        f"Cross-referenced with {len(sources)} real-time web nodes.",
-        "Verified semantic consistency for Second Brain integration."
-    ]
+    if live_source_count:
+        status = "live_sources_found"
+        summary_en = f"Deep research lookup for '{clean_q}'. Found {live_source_count} live source(s); they are provided for manual review and are not a fact-check guarantee."
+        summary_my = f"'{clean_q}' အတွက် live source {live_source_count} ခု ရရှိခဲ့ပါသည်။ အတည်ပြုအသုံးမပြုမီ citation များကို ကိုယ်တိုင်ဖွင့်စစ်ဆေးပါ။"
+        takeaways = [
+            f"Live lookup returned material from {sources[0].source}.",
+            f"{live_source_count} live result(s) are listed for manual review.",
+            "This lookup is not a fact-check or cross-corroboration guarantee."
+        ]
+    else:
+        status = "fallback_no_live_sources"
+        summary_en = f"Deep research lookup for '{clean_q}' did not return a live source. A suggested starting point is shown, but no claim has been validated."
+        summary_my = f"'{clean_q}' အတွက် live source မရရှိပါ။ စတင်ဖတ်ရှုရန် link တစ်ခုသာပြထားပြီး အချက်အလက်ကို အတည်ပြုထားခြင်းမဟုတ်ပါ။"
+        takeaways = [
+            "No live citation was returned for this query.",
+            "Open and evaluate the suggested source before saving it to knowledge.",
+            "Do not treat this fallback as a verified research result."
+        ]
 
     return DeepResearchResponse(
-        status="success",
+        status=status,
         query=clean_q,
         summary_burmese=summary_my,
         summary_english=summary_en,
         key_takeaways=takeaways,
         sources=sources,
-        timestamp=datetime.datetime.utcnow().isoformat()
+        timestamp=datetime.datetime.now(datetime.UTC).isoformat()
     )
