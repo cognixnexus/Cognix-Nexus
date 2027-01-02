@@ -204,7 +204,7 @@ async def trigger_synthesis(payload: SynthesizeRequest, request: Request) -> dic
                         items.append(f"[concept] {row['name']}: {snippet}")
                         item_ids.append(f"concept:{row['id']}")
                 except Exception:
-                    pass  # concepts table optional
+                    logger.debug("Suppressed non-critical exception", exc_info=True)
     except Exception as exc:
         logger.exception("synthesize: failed to gather knowledge items")
         raise HTTPException(
@@ -324,7 +324,7 @@ def soul_status(request: Request) -> dict:
                     if row:
                         latest_synthesis = row["created_at"].isoformat()
     except Exception:
-        pass
+        logger.debug("Suppressed non-critical exception", exc_info=True)
 
     return {
         "tables_ready": tables_ready,
