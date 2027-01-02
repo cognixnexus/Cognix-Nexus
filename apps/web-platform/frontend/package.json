@@ -79,7 +79,7 @@
                       "next":  {
                                    "postcss":  "8.5.23"
                                },
-                      "minimatch":  "^11.0.0"
+                      "minimatch":  "^11.0.8"
                   },
     "devDependencies":  {
                             "eslint-config-next":  "^15.5.29"
