@@ -117,29 +117,57 @@ def verify_oauth_state(state: str, max_age_seconds: int = 600) -> bool:
 
 
 def authorization_url() -> str:
-    from google_auth_oauthlib.flow import Flow
+    from urllib.parse import urlencode
+
     client_id = _env_first("GOOGLE_CLIENT_ID", "GOOGLE_DRIVE_CLIENT_ID")
     client_secret = _env_first("GOOGLE_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET")
     redirect_uri = _env_first("GOOGLE_REDIRECT_URI", "GOOGLE_DRIVE_REDIRECT_URI")
     if not (client_id and client_secret and redirect_uri):
         raise RuntimeError("GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI are required")
-    flow = Flow.from_client_config({"web": {"client_id": client_id, "client_secret": client_secret, "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token", "redirect_uris": [redirect_uri]}}, scopes=SCOPES)
-    flow.redirect_uri = redirect_uri
-    return flow.authorization_url(access_type="offline", prompt="consent", include_granted_scopes="true", state=_oauth_state())[0]
+    params = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": " ".join(SCOPES),
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+        "state": _oauth_state(),
+    }
+    return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)
+
 
 def exchange_code(code: str) -> dict[str, str]:
-    from google_auth_oauthlib.flow import Flow
+    import httpx
+
     client_id = _env_first("GOOGLE_CLIENT_ID", "GOOGLE_DRIVE_CLIENT_ID")
     client_secret = _env_first("GOOGLE_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET")
     redirect_uri = _env_first("GOOGLE_REDIRECT_URI", "GOOGLE_DRIVE_REDIRECT_URI")
     if not (client_id and client_secret and redirect_uri):
         raise RuntimeError("GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI are required")
-    flow = Flow.from_client_config({"web": {"client_id": client_id, "client_secret": client_secret, "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token", "redirect_uris": [redirect_uri]}}, scopes=SCOPES)
-    flow.redirect_uri = redirect_uri
-    flow.fetch_token(code=code)
-    if not flow.credentials.refresh_token:
+    resp = httpx.post(
+        "https://oauth2.googleapis.com/token",
+        data={
+            "code": code,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+        },
+        timeout=20.0,
+    )
+    if resp.status_code >= 400:
+        err_code = "token_exchange_failed"
+        try:
+            err_code = str(resp.json().get("error") or err_code)
+        except Exception:
+            pass
+        raise RuntimeError(f"Google OAuth token exchange failed: {err_code}")
+    payload = resp.json()
+    refresh_token = str(payload.get("refresh_token") or "").strip()
+    if not refresh_token:
         raise RuntimeError("Google did not return a refresh token; revoke consent and authorize again")
-    return {"refresh_token": flow.credentials.refresh_token, "scopes": " ".join(SCOPES)}
+    return {"refresh_token": refresh_token, "scopes": str(payload.get("scope") or " ".join(SCOPES))}
 
 def upload_export(source: dict, package: ExportPackage) -> str:
     provider = os.getenv("COGNIX_DRIVE_PROVIDER", "mock").strip().lower()
