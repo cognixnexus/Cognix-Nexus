@@ -71,6 +71,17 @@ def _http_get_with_retries(
     raise last_error or RuntimeError("Authentication request failed")
 
 
+_JWKS_CLIENTS: dict[str, PyJWKClient] = {}
+
+
+def _get_jwks_client(jwks_url: str) -> PyJWKClient:
+    client = _JWKS_CLIENTS.get(jwks_url)
+    if client is None:
+        client = PyJWKClient(jwks_url)
+        _JWKS_CLIENTS[jwks_url] = client
+    return client
+
+
 def _decode_token(token: str) -> dict:
     secret = os.getenv("COGNIX_JWT_SECRET", "").strip()
     jwks_url = os.getenv("COGNIX_JWT_JWKS_URL", "").strip()
@@ -83,18 +94,29 @@ def _decode_token(token: str) -> dict:
     if audience:
         kwargs["audience"] = audience
 
+    if not secret and not jwks_url:
+        raise RuntimeError("JWT verification is not configured")
+
     try:
-        if secret:
-            return jwt.decode(token, secret, algorithms=["HS256"], options=options, **kwargs)
-        if jwks_url:
-            key = PyJWKClient(jwks_url).get_signing_key_from_jwt(token).key
+        unverified_header = jwt.get_unverified_header(token)
+        alg = str(unverified_header.get("alg") or "").upper()
+        # Route asymmetric tokens (e.g. Supabase ES256/RS256) to JWKS even when
+        # COGNIX_JWT_SECRET is also configured, while pinning allowed algorithms.
+        if jwks_url and alg in {"ES256", "RS256"}:
+            key = _get_jwks_client(jwks_url).get_signing_key_from_jwt(token).key
             return jwt.decode(token, key, algorithms=["RS256", "ES256"], options=options, **kwargs)
+        if secret and alg == "HS256":
+            return jwt.decode(token, secret, algorithms=["HS256"], options=options, **kwargs)
+        if jwks_url and not secret:
+            key = _get_jwks_client(jwks_url).get_signing_key_from_jwt(token).key
+            return jwt.decode(token, key, algorithms=["RS256", "ES256"], options=options, **kwargs)
+        if secret and not jwks_url:
+            return jwt.decode(token, secret, algorithms=["HS256"], options=options, **kwargs)
+        raise jwt.InvalidAlgorithmError(f"Unsupported JWT algorithm: {alg or 'none'}")
     except jwt.PyJWTError as exc:
         raise HTTPException(status_code=401, detail={"code": "INVALID_TOKEN", "message": "Invalid or expired bearer token"}) from exc
     except Exception as exc:
         raise HTTPException(status_code=503, detail={"code": "AUTH_PROVIDER_UNAVAILABLE", "message": "Authentication provider is unavailable"}) from exc
-
-    raise RuntimeError("JWT verification is not configured")
 
 
 def _verify_with_supabase(token: str) -> dict:
