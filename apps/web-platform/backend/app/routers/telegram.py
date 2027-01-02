@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hmac
+import html
 import logging
 import os
 from html import escape as html_escape
@@ -240,7 +241,8 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                 "• /reviews — Pending reviews\n"
                 "• /tasks — Processing tasks\n"
                 "• /exports — Export jobs\n"
-                "• /activity — Recent activity log\n\n"
+                "• /activity — Recent activity log\n"
+                "• /flashcard — Random Brain Vault flashcard recall\n\n"
                 "👇 Click below to open Brain Vault:"
             )
             buttons = [
@@ -435,6 +437,34 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
                 logger.exception("Telegram /exports failed")
                 await send_telegram_message("\u26a0\ufe0f Could not fetch exports.", topic_id=topic_id, chat_id=chat_id)
             return {"ok": True, "command": "exports"}
+
+        # Command: /flashcard - quick active recall from Brain Vault notes
+        elif text.startswith("/flashcard"):
+            try:
+                if store.database:
+                    with store.database.connect() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("SELECT title, content, note_type FROM notes ORDER BY RANDOM() LIMIT 1")
+                            row = cur.fetchone()
+                    if row:
+                        ntitle = html.escape(str(row.get("title") or "Untitled")[:80])
+                        ncontent = html.escape(str(row.get("content") or "")[:350])
+                        ntype = html.escape(str(row.get("note_type") or "note"))
+                        reply = (
+                            f"🃏 <b>[Cognix] Active Recall ({ntype})</b>\n\n"
+                            f"<b>{ntitle}</b>\n\n"
+                            f"<tg-spoiler>{ncontent}</tg-spoiler>\n\n"
+                            f"<i>Tap the blurred text above to reveal the answer.</i>"
+                        )
+                    else:
+                        reply = "🃏 <b>[Cognix] Flashcard</b>\n\nNo notes in Brain Vault yet. Use /capture to add one!"
+                    await send_telegram_message(reply, topic_id=topic_id, chat_id=chat_id)
+                else:
+                    await send_telegram_message("⚠️ Database not connected.", topic_id=topic_id, chat_id=chat_id)
+            except Exception:
+                logger.exception("Telegram /flashcard failed")
+                await send_telegram_message("⚠️ Could not load flashcard.", topic_id=topic_id, chat_id=chat_id)
+            return {"ok": True, "command": "flashcard"}
 
         # Command: /activity - recent events
         elif text.startswith("/activity"):
