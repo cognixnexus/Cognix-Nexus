@@ -265,6 +265,16 @@ def create_note(payload: NoteCreate, request: Request) -> dict:
     return note
 
 
+@router.delete("/notes/{note_id}")
+def delete_note(note_id: str, request: Request) -> dict:
+    owner_id = owner_for_request(request)
+    deleted = store.delete_brain_note_for_owner(note_id, owner_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Note not found")
+    store.add_activity("brain_note_deleted", note_id, "active", "deleted")
+    return {"id": note_id, "deleted": True}
+
+
 @router.get("/notes/{note_id}/backlinks")
 def note_backlinks(note_id: str, request: Request) -> dict:
     owner_id = owner_for_request(request)

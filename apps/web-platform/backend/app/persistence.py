@@ -1150,6 +1150,25 @@ class Database:
                             raise RuntimeError("Note reference ownership mismatch")
             conn.commit()
 
+    def delete_brain_note_for_owner(self, note_id: str, owner_id: str | None) -> bool:
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                if owner_id is None:
+                    cur.execute(
+                        "DELETE FROM notes WHERE id=%s RETURNING id",
+                        (note_id,),
+                    )
+                else:
+                    cur.execute(
+                        "DELETE FROM notes WHERE id=%s AND owner_id=%s RETURNING id",
+                        (note_id, owner_id),
+                    )
+                deleted = cur.fetchone() is not None
+                if deleted:
+                    cur.execute("DELETE FROM note_sources WHERE note_id=%s", (note_id,))
+            conn.commit()
+        return deleted
+
     def list_brain_concepts_for_owner(self, owner_id: str | None) -> list[dict[str, Any]]:
         with self.connect() as conn:
             with conn.cursor() as cur:

@@ -316,6 +316,17 @@ class Store:
         if self.database:
             self.database.save_brain_note(note, owner_id)
 
+    def delete_brain_note_for_owner(self, note_id: str, owner_id: str | None) -> bool:
+        if self.database:
+            return self.database.delete_brain_note_for_owner(note_id, owner_id)
+        if note_id not in self.brain_notes:
+            return False
+        if owner_id is not None and self.brain_note_owners.get(note_id) != owner_id:
+            return False
+        self.brain_notes.pop(note_id, None)
+        self.brain_note_owners.pop(note_id, None)
+        return True
+
     def list_brain_concepts_for_owner(self, owner_id: str | None) -> list[dict[str, Any]]:
         if self.database:
             return self.database.list_brain_concepts_for_owner(owner_id)
