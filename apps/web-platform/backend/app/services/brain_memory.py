@@ -10,7 +10,29 @@ _TEACH_PREFIX_RE = re.compile(
     r"^(?:/teach|remember(?:\s+that)?|မှတ်ထားပါ|မှတ်ထား)\s*[:：\-]?\s*",
     re.IGNORECASE,
 )
-_KV_RE = re.compile(r"^([A-Za-z0-9_.\- ]{2,40})\s*(?:=|:)\s*(.+)$")
+_KV_KEY_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.- "
+)
+
+
+def _match_kv(text: str) -> tuple[str, str] | None:
+    """Linear-time key=value or key:value parser (no regex backtracking)."""
+    if not text:
+        return None
+    first_line = text.splitlines()[0] if "\n" in text else text
+    eq_idx = first_line.find("=")
+    colon_idx = first_line.find(":")
+    indices = [idx for idx in (eq_idx, colon_idx) if idx != -1]
+    if not indices:
+        return None
+    sep = min(indices)
+    raw_k = first_line[:sep].strip()
+    raw_v = text[sep + 1:].strip()
+    if not (2 <= len(raw_k) <= 40) or not raw_v or "\n" in raw_v:
+        return None
+    if any(ch not in _KV_KEY_CHARS for ch in raw_k):
+        return None
+    return raw_k, raw_v
 
 
 def safe_soul_prefix(db: Any, max_chars: int = 1500) -> str:
@@ -93,13 +115,13 @@ def parse_teach_input(
 
     if explicit_key or mode == "rule":
         slug = re.sub(r"[^a-z0-9]+", "_", (explicit_key or cleaned[:40]).lower()).strip("_") or "user_rule"
-        kv_match = _KV_RE.match(cleaned)
-        value = kv_match.group(2).strip() if kv_match and not explicit_key else cleaned
+        kv_match = _match_kv(cleaned)
+        value = kv_match[1] if kv_match and not explicit_key else cleaned
         return {"target": "rule", "key": slug[:120], "value": value[:4000]}
 
-    kv_match = _KV_RE.match(cleaned)
+    kv_match = _match_kv(cleaned)
     if kv_match:
-        raw_k, raw_v = kv_match.group(1).strip(), kv_match.group(2).strip()
+        raw_k, raw_v = kv_match
         slug = re.sub(r"[^a-z0-9]+", "_", raw_k.lower()).strip("_") or "user_rule"
         return {"target": "rule", "key": slug[:120], "value": raw_v[:4000]}
 

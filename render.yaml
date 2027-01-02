@@ -27,7 +27,7 @@ services:
       - key: COGNIX_REQUIRE_DATABASE
         value: "true"
       - key: QSTASH_URL
-        value: "https://qstash-us-east-1.upstash.io"
+        value: "https://qstash-eu-central-1.upstash.io"
       - key: QSTASH_TOKEN
         sync: false
       - key: QSTASH_CALLBACK_URL
@@ -109,7 +109,7 @@ services:
       - key: GOOGLE_CLIENT_SECRET
         sync: false
       - key: GOOGLE_REDIRECT_URI
-        value: "https://cognix-core-ypak.onrender.com/integrations/google-drive/callback"
+        value: "https://cognix-core-ypak.onrender.com/api/integrations/google-drive/callback"
       - key: GOOGLE_REFRESH_TOKEN
         sync: false
       - key: GOOGLE_DRIVE_ROOT_FOLDER_ID
@@ -235,7 +235,7 @@ services:
       - key: GOOGLE_CLIENT_SECRET
         sync: false
       - key: GOOGLE_REDIRECT_URI
-        value: "https://cognix-core-ypak.onrender.com/integrations/google-drive/callback"
+        value: "https://cognix-core-ypak.onrender.com/api/integrations/google-drive/callback"
       - key: GOOGLE_REFRESH_TOKEN
         sync: false
       - key: GOOGLE_DRIVE_ROOT_FOLDER_ID
