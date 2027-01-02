@@ -411,7 +411,7 @@ export default function WorkflowsPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-4">
               {stages.map(stage => {
                 const isSelected = selectedStageId === stage.id;
                 const isRunningThis = activeRunningId === stage.id;
@@ -459,8 +459,8 @@ export default function WorkflowsPage() {
                         <StageIcon className="h-5 w-5" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-semibold text-white">{stage.title}</p>
-                        <p className="truncate text-[11px] text-muted-foreground">{stage.subtitle}</p>
+                        <p className="text-sm font-semibold leading-snug text-white">{stage.title}</p>
+                        <p className="text-[11px] leading-snug text-muted-foreground">{stage.subtitle}</p>
                       </div>
                     </div>
 

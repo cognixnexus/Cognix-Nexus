@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { HardDrive, RotateCcw, Play, CheckCircle2, Clock, UploadCloud, FolderSync, ExternalLink, ShieldCheck } from 'lucide-react';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader, SectionCard, GlowButton } from '@/components/shared/cognix-primitives';
-import { advanceExport, listExports, listSources, retryExport, type ApiExportJob, type ApiSource } from '@/lib/api';
+import { advanceExport, getGoogleDriveOAuthStatus, listExports, listSources, retryExport, type ApiExportJob, type ApiSource } from '@/lib/api';
 
 const DEMO_EXPORTS: ApiExportJob[] = [
   {
@@ -47,6 +47,7 @@ export default function DeliveryPage() {
   const [sourceMap, setSourceMap] = useState<Record<string, ApiSource>>({});
   const [retrying, setRetrying] = useState<string | null>(null);
   const [advancing, setAdvancing] = useState<string | null>(null);
+  const [driveConnected, setDriveConnected] = useState<boolean | null>(null);
 
   useEffect(() => {
     Promise.all([listExports(), listSources()])
@@ -59,6 +60,9 @@ export default function DeliveryPage() {
         setSourceMap(Object.fromEntries(sourcesResponse.items.map((source) => [source.id, source])));
       })
       .catch(() => setLiveExports(DEMO_EXPORTS));
+    getGoogleDriveOAuthStatus(true)
+      .then((status) => setDriveConnected(Boolean(status.token_health?.valid)))
+      .catch(() => setDriveConnected(false));
   }, []);
 
   async function retry(id: string) {
@@ -124,8 +128,8 @@ export default function DeliveryPage() {
         </div>
         <div className="surface-elevated rounded-xl p-4">
           <p className="text-[10px] uppercase font-mono tracking-wider text-muted-foreground">Google OAuth Status</p>
-          <p className="mt-1 font-mono-tight text-sm font-semibold text-foreground flex items-center gap-1.5 text-emerald-400">
-            <ShieldCheck className="h-4 w-4" /> Connected
+          <p className={`mt-1 font-mono-tight text-sm font-semibold flex items-center gap-1.5 ${driveConnected ? 'text-emerald-400' : driveConnected === false ? 'text-amber-400' : 'text-muted-foreground'}`}>
+            <ShieldCheck className="h-4 w-4" /> {driveConnected === null ? 'Checking…' : driveConnected ? 'Connected' : 'Needs Consent'}
           </p>
         </div>
       </div>
