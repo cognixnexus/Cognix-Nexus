@@ -231,11 +231,17 @@ async def telegram_webhook(request: Request) -> dict[str, Any]:
         if text.startswith("/start") or text.startswith("/help"):
             help_text = (
                 "🧠 <b>Cognix-Nexus Second Brain Commands:</b>\n\n"
-                "• <code>/status</code> — Check database reachability and Telegram configuration\n"
-                "• <code>/morning_brief</code> — Today's learning flashcards & digest\n"
-                "• <code>/ask [question]</code> — Find matching Brain Vault notes (keyword search)\n"
-                "• <code>/capture [thought]</code> — Save a thought to the configured Brain Vault owner\n\n"
-                "👇 Click below to open Brain Vault inside Telegram:"
+                "• <code>/status</code> — Database reachability &amp; Telegram config\n"
+                "• <code>/morning_brief</code> or <code>/digest</code> — Today's flashcards &amp; digest\n"
+                "• <code>/ask [question]</code> — Search Brain Vault notes\n"
+                "• <code>/capture [thought]</code> — Save a quick thought\n"
+                "• <code>/brain</code> — Brain Vault overview\n"
+                "• <code>/sources</code> — Recent sources\n"
+                "• <code>/reviews</code> — Pending reviews\n"
+                "• <code>/tasks</code> — Processing tasks\n"
+                "• <code>/exports</code> — Export jobs\n"
+                "• <code>/activity</code> — Recent activity log\n\n"
+                "👇 Click below to open Brain Vault:"
             )
             buttons = [
                 [{"text": "🧠 Open Brain Vault", "url": FRONTEND_URL}]
