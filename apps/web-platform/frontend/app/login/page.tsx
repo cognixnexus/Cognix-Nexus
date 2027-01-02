@@ -98,7 +98,7 @@ export default function LoginPage() {
 
           <div className="mt-6 flex items-center gap-2 rounded-lg border border-border/40 bg-background-surface/50 px-3.5 py-3">
             <ShieldCheck className="h-4 w-4 shrink-0 text-success/70" />
-            <p className="text-[11px] text-muted-foreground">Sign-in uses Supabase Auth. The API validates the resulting access token before protected actions.</p>
+            <p className="text-[11px] text-muted-foreground">Protected workspace. Sign in with your authorized email to continue.</p>
           </div>
         </div>
         <p className="mt-6 text-center text-[11px] text-muted-foreground/60">Cognix Nexus</p>
