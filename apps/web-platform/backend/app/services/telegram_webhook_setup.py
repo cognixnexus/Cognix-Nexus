@@ -53,17 +53,7 @@ async def configure_telegram_webhook() -> None:
                 chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
                 command_payload = {
                     "commands": [
-                        {"command": "start", "description": "Connect to Cognix Nexus topic"},
-                        {"command": "help", "description": "Show available commands"},
-                        {"command": "status", "description": "Check Brain Vault & AI status"},
-                        {"command": "morning_brief", "description": "Today's learning digest"},
-                        {"command": "ask", "description": "Query your books & notes: /ask <question>"},
-                        {"command": "capture", "description": "Save thought to Brain Vault: /capture <text>"},
-                        {"command": "brain", "description": "View Brain Vault statistics"},
-                        {"command": "sources", "description": "List recent knowledge sources"},
-                        {"command": "review", "description": "Show items waiting for review"},
-                        {"command": "tasks", "description": "Show processing tasks"},
-                        {"command": "activity", "description": "Show recent Brain Vault activity"},
+                        {"command": "start", "description": "Connect & show all Cognix Nexus commands"},
                     ],
                 }
                 if chat_id:
